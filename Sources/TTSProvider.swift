@@ -4,6 +4,23 @@ import Foundation
 /// (MP3 or WAV — both play via AVAudioPlayer) for a chunk of text.
 protocol TTSProvider {
     func synthesize(text: String) async throws -> Data
+    /// Synthesis plus optional engine word timings (used for the follow-along
+    /// transcript and precise sentence skipping). Engines without timing data
+    /// use the default, which returns no anchors.
+    func synthesizeTimed(text: String) async throws -> SynthesisResult
+}
+
+/// Audio bytes plus, when the engine provides them, word-timing anchors
+/// (UTF-16 offsets into the request text → seconds into the audio).
+struct SynthesisResult {
+    var audio: Data
+    var anchors: [TimeAnchor]?
+}
+
+extension TTSProvider {
+    func synthesizeTimed(text: String) async throws -> SynthesisResult {
+        SynthesisResult(audio: try await synthesize(text: text), anchors: nil)
+    }
 }
 
 /// Which engine to use. Cloud (ElevenLabs / OpenAI) or local (Kokoro / Chatterbox).
@@ -15,6 +32,9 @@ enum TTSProviderKind: String, CaseIterable, Identifiable {
     case chatterbox
 
     var id: String { rawValue }
+
+    /// Engines that bill per use (and send text off the Mac).
+    var isCloud: Bool { self == .elevenLabs || self == .openAI }
 
     var label: String {
         switch self {
@@ -159,6 +179,16 @@ struct KokoroClient: TTSProvider {
     }
 
     func synthesize(text: String) async throws -> Data {
+        try await request(text: text, timestamps: false).audio
+    }
+
+    /// Asks the server for per-token timestamps too. An older server script
+    /// that ignores the flag still returns plain WAV, which we accept.
+    func synthesizeTimed(text: String) async throws -> SynthesisResult {
+        try await request(text: text, timestamps: true)
+    }
+
+    private func request(text: String, timestamps: Bool) async throws -> SynthesisResult {
         var request = URLRequest(url: baseURL.appendingPathComponent("v1/audio/speech"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -169,7 +199,8 @@ struct KokoroClient: TTSProvider {
             "input": text,
             "voice": voice,
             "speed": speed,
-            "response_format": "wav"
+            "response_format": "wav",
+            "timestamps": timestamps
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -184,7 +215,39 @@ struct KokoroClient: TTSProvider {
             throw KokoroError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
         guard !data.isEmpty else { throw KokoroError.empty }
-        return data
+        let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+        guard type.contains("json") else { return SynthesisResult(audio: data, anchors: nil) }
+
+        struct Timed: Decodable {
+            struct Word: Decodable { let text: String; let start: Double }
+            let audio_base64: String
+            let words: [Word]?
+        }
+        let timed = try JSONDecoder().decode(Timed.self, from: data)
+        guard let audio = Data(base64Encoded: timed.audio_base64), !audio.isEmpty else {
+            throw KokoroError.empty
+        }
+        let anchors = Self.anchors(for: (timed.words ?? []).map { ($0.text, $0.start) }, in: text)
+        return SynthesisResult(audio: audio, anchors: anchors.isEmpty ? nil : anchors)
+    }
+
+    /// Maps timed tokens onto UTF-16 offsets by searching for each token in
+    /// order. Tokens the engine normalized (and so can't be found) are skipped;
+    /// their timing is interpolated from neighbours later.
+    static func anchors(for tokens: [(text: String, start: Double)], in text: String) -> [TimeAnchor] {
+        let ns = text as NSString
+        var cursor = 0
+        var out: [TimeAnchor] = []
+        for token in tokens {
+            let word = token.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !word.isEmpty, word.rangeOfCharacter(from: .alphanumerics) != nil else { continue }
+            let search = NSRange(location: cursor, length: ns.length - cursor)
+            let found = ns.range(of: word, options: [.caseInsensitive], range: search)
+            guard found.location != NSNotFound, found.location - cursor < 200 else { continue }
+            out.append(TimeAnchor(offset: found.location, time: token.start))
+            cursor = found.location + found.length
+        }
+        return out
     }
 
     /// Fetches the server's voice list (falls back to a built-in list elsewhere).
@@ -211,6 +274,9 @@ struct ChatterboxClient: TTSProvider {
     let language: String
     let exaggeration: Double
     let cfgWeight: Double
+    /// Absolute path to a reference clip (voice cloning), or nil for the
+    /// model's default voice. The server only accepts clips from its voices dir.
+    var audioPrompt: String? = nil
 
     enum ChatterboxError: LocalizedError {
         case notRunning
@@ -236,7 +302,7 @@ struct ChatterboxClient: TTSProvider {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = 300   // model can be slow on CPU
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": "chatterbox",
             "input": text,
             "voice": language,
@@ -244,6 +310,7 @@ struct ChatterboxClient: TTSProvider {
             "cfg_weight": cfgWeight,
             "response_format": "wav"
         ]
+        if let audioPrompt, !audioPrompt.isEmpty { body["audio_prompt"] = audioPrompt }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let data: Data, response: URLResponse

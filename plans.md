@@ -243,7 +243,187 @@ reading-order logic (`Tests/LogicTests.swift`, now 36 cases).
 
 ---
 
+## Part 1f — Long-form listening, automation & voices (sixth round) ✅
+
+Sixteen features aimed at long documents, getting text in without friction,
+smarter content handling, and cost control. Everything builds; the pure logic
+is unit-tested (`Tests/FeatureTests.swift`, 38 cases — 85 tests in total).
+
+**Foundation: the narration timeline.** Every narration now produces a
+`NarrationTimeline` (word, sentence and chapter start times, as UTF-16 ranges
+into the spoken text), saved next to the recording as `<id>.timeline.json`.
+`TimelineBuilder` adds one synthesized chunk at a time and interpolates word
+times between anchors: the chunk's start and end, plus engine word timings
+where available. `TextChunker` now keeps every character (including line
+breaks), so transcript positions map exactly. The pipeline itself moved into
+`NarrationEngine.swift` (`makePlan` → `render`), so live narration, Inbox
+preparation and Shortcuts share one path. Files: `Timeline.swift`,
+`NarrationEngine.swift`, `ElevenLabsClient.swift` (chunker), `AppState.swift`.
+
+### Listening to long content
+1. **Resume where you left off** — positions are saved on pause/stop/switch,
+   every 10 s while playing, and on quit (`NarrationRecord.position`). Playing
+   a recording resumes 2 s before that point. The menu shows **Continue
+   Listening** (with progress), History rows show a progress bar and offer
+   "Play from Beginning", and ⌃⌥C resumes. Files: `NarrationHistory.swift`,
+   `AppState.swift`, `MenuContent.swift`, `HistoryView.swift`.
+2. **Sentence & chapter navigation** — ⏮/⏭ sentence buttons (and ⌃⌥[ / ⌃⌥]),
+   a Sections menu, and media-key next/previous track = next/previous
+   chapter (or sentence). Going back within 1.5 s of a sentence's start goes to
+   the previous one. This also works while streaming, against the live
+   timeline. Headings come from the document (EPUB, PDF outline, HTML/DOCX font
+   sizes) or from `HeadingDetector`, which looks for short standalone lines
+   that open a paragraph. Files: `Timeline.swift`, `AppState.swift`,
+   `NowPlaying.swift`, `MenuContent.swift`.
+3. **EPUB, Word, OpenDocument, HTML, web archives** — EPUB is unzipped and read
+   in spine order (container.xml → OPF), skipping nav docs, with each chapter's
+   first heading as a chapter marker. DOCX/DOC/ODT/RTF/HTML go through
+   `NSAttributedString`; paragraphs noticeably larger or bold become headings.
+   PDFs use their bookmark outline. Files: `FileNarration.swift`,
+   `ArticleExtractor.swift`.
+4. **Audiobook export (.m4b with chapters)** — from a History row (More →
+   Export as Audiobook) or a whole group. Audio is re-encoded to AAC with
+   AVAssetWriter, then `MP4ChapterWriter` adds the chapters at the atom level:
+   a `tx3g` chapter track linked through `tref/chap` (Apple Books, QuickTime,
+   AVFoundation) and a Nero `chpl` list (VLC, ffmpeg-based and Android
+   players). AVAssetWriter's own chapter-track path rejects every text format
+   description on current macOS, which is why the atoms are written directly.
+   Verified by reading the chapters back with AVFoundation. *Not done:* the
+   optional local podcast feed. Files: `AudiobookExporter.swift`,
+   `MP4Chapters.swift`, `HistoryView.swift`.
+
+### Getting text in
+5. **Selection via Accessibility** — `kAXSelectedTextAttribute` first (no
+   clipboard use). Otherwise it falls back to ⌘C and then **restores the
+   previous clipboard** (all items and types). Both are toggles in General →
+   Selection. Files: `AXText.swift`, `TextCapture.swift`.
+6. **Shortcuts actions & URL scheme** — App Intents: Narrate Text (optionally
+   summarized), Narrate Web Page, Narrate Document, Add to Inbox, Make
+   Narration Audio File (returns the file), Play/Pause, Stop, Continue
+   Listening, plus Siri/Spotlight phrases. `narrateify://` links cover narrate,
+   summarize, queue, later, play-pause, stop, continue and next/previous
+   sentence/chapter. Links only accept http(s) URLs and cap text at 500k
+   characters, and cloud narrations still hit the cost check. Files:
+   `AppIntents.swift`, `URLCommand.swift`, `AppDelegate.swift`, `project.yml`.
+7. **Read-later Inbox** — add with ⌃⌥L, the "Add to Narrateify Inbox"
+   service, Shortcuts, or `narrateify://later`. URLs are fetched as articles.
+   When the Mac is idle, on AC power, not in Low Power Mode, and the engine is
+   free (Apple/Kokoro/Chatterbox, no paid translation), items are rendered in
+   the background into History. Playing one is then an instant cache hit
+   (⚡ in the menu). Files: `Inbox.swift`, `MenuContent.swift`,
+   `ServiceProvider.swift`.
+8. **Read From Here** — ⌃⌥F reads from the text cursor to the end of the
+   document. With no cursor, it reads from the element under the mouse pointer
+   by walking that document's accessibility tree (web pages, Mail, etc.). The
+   menu item ("Read From Cursor") uses the cursor only, since the pointer is
+   over the menu. Files: `AXText.swift`, `AppState.swift`.
+
+### Content intelligence
+9. **Summarize, then narrate** — ⌃⌥T on a selection, "Summarize Clipboard" (text
+   or link), a Services entry, Shortcuts, or `narrateify://summarize`. Prompts
+   are written for listening (flowing prose, no lists), with Brief, Standard or
+   Detailed length. Inputs over 90k characters are condensed in sections
+   first, then summarized. Follows the translation target when translation is
+   on. Files: `Summarizer.swift`, `OpenAIChat.swift` (shared with
+   `Translator.swift`).
+10. **Math, code & tables** — a small LaTeX reader (fractions, powers,
+    subscripts, roots, sums/integrals with limits, Greek letters, operators),
+    Unicode math symbols, fenced code blocks replaced by "Code block in Swift,
+    12 lines, skipped", and markdown tables read row by row. `$5`-style
+    currency is left alone. Toggle in General → Text. Files:
+    `SpokenFormatter.swift`, `TextPreprocessor.swift`.
+11. **Multiple voices** — "Quoted dialogue" (quotes in a second voice) or
+    "Speaker labels" (`Alice:` / `[Bob]` transcripts; one voice per speaker,
+    labels not read). It only activates when the structure is clearly there,
+    and prose labels like "Note:" are ignored. The second voice can be picked
+    per engine; extra speakers get voices automatically. WAV chunks with
+    different formats are now resampled when joined. Files:
+    `VoiceCasting.swift`, `NarrationEngine.swift`, `AudioJoiner.swift`,
+    `SettingsView.swift`.
+
+### Voices & quality
+12. **Voice cloning (Chatterbox)** — record a 15 s sample or import a clip
+    (converted to WAV, max 30 s), stored in `~/.narrateify/voices` (kept if the
+    model is uninstalled). The server accepts reference clips only from that
+    folder. Clones can be used as the main or second voice and are saved in
+    presets. Adds `NSMicrophoneUsageDescription` and the `audio-input`
+    entitlement (`Narrateify.entitlements`; `make-dmg.sh` re-signs with it).
+    Files: `VoiceClones.swift`, `ChatterboxServer.swift`, `SettingsView.swift`.
+13. **Word highlighting for every engine** — a Transcript window that
+    highlights the current word or sentence, scrolls along, and seeks when you
+    click a word. Timing is **exact** for ElevenLabs (`/with-timestamps`
+    alignment) and Kokoro (the server returns token timestamps) and
+    **estimated** for the others, labelled as such. Files:
+    `TranscriptWindow.swift`, `ElevenLabsClient.swift`, `TTSProvider.swift`,
+    `KokoroServer.swift`.
+
+### Cost & speed
+14. **Synthesis cache** — a SHA-256 key over the cleaned text, the voice
+    settings that affect the chosen engine, translation, summary, and voice
+    casting. An identical request replays the saved recording ("no new
+    synthesis"). Toggle in General → Cost & reuse. Files:
+    `NarrationEngine.swift`, `NarrationHistory.swift`.
+15. **Cost check before cloud narrations** — estimates at or above a threshold
+    (default $0.10), or that would exceed the monthly budget, show a prompt:
+    Narrate / Cancel / Use Kokoro, Chatterbox or Apple (free), whichever are
+    available. gpt-4o-mini-tts is estimated per minute (~900 characters per
+    minute). Files: `NarrationEngine.swift`, `SettingsView.swift`.
+16. **Pause during calls** — when another app starts using the microphone,
+    narration pauses, and it resumes about 1 s after the mic is released. Only
+    the change from idle to in-use triggers it, so an app that always holds the
+    mic can't block playback. macOS 14.2+ checks each process's input (our own
+    excluded); older systems check the default input device. The check runs
+    off the main thread every 1.5 s, and only while playing. *Not done:*
+    lowering other apps' audio, which has no public API. Files:
+    `CallMonitor.swift`.
+
+**New hotkeys:** ⌃⌥F read from here · ⌃⌥T summarize selection · ⌃⌥L add
+selection to Inbox · ⌃⌥C continue listening · ⌃⌥[ / ⌃⌥] previous/next
+sentence. Brackets rather than arrows, because ⌃⌥+arrows are VoiceOver keys.
+
+**Bug-fix pass (review of this round).** Fixed:
+- **Inbox:** endless re-rendering when the Inbox held more items than History
+  keeps (preparation is now capped below the History limit); a full plan was
+  recomputed on every menu redraw (now memoized per item + settings); a
+  cancelled preparation could clear a newer one; Add-to-Inbox didn't pause the
+  clipboard watcher.
+- **ElevenLabs:** an undecodable timestamps response triggered a second paid
+  request.
+- **Audiobook chapters:** a 32-bit overflow crashed books longer than ~27 h;
+  UTF-8 titles could be cut mid-character; more than 255 chapters were dropped
+  from the chapter track (only the Nero list is limited to 255); an
+  "unknown" next-track ID wasn't handled.
+- **Read From Here:** the accessibility walk was quadratic, and an unexpected
+  CF type could crash a force cast.
+- **Chapters:** a heading mentioned earlier in body text was matched instead
+  of the heading line; PDF outline titles missing from the text left a
+  narration with no chapters (it now falls back to detected headings).
+- **Transcript:** clicks and chapter jumps did nothing after a streamed
+  narration ended.
+- **Continue Listening:** the row vanished after Stop.
+- **Speaker labels:** "Step 1:" / "Chapter 2:" lines were treated as speakers.
+- **Summaries:** short texts were padded into longer "summaries", and the
+  cost estimate assumed full summary length.
+- **Minor:** a stray `}` was spoken in LaTeX.
+
+**Verification notes.** Unit tests cover the chunker, timeline, heading
+detection, LaTeX/code/table speech, voice casting, URL parsing, ElevenLabs and
+Kokoro timing anchors, cost estimates, cache keys, Nero bytes, an end-to-end
+.m4b export read back with AVFoundation, EPUB extraction, rich-text headings,
+clipboard restore, and loading old history files. A live run checked the URL
+scheme, background Inbox rendering, timeline files, cache replay, and `stop`.
+Audio *output* couldn't be checked live on the build machine:
+`AVAudioPlayer.play()` returns false there even for a standalone file, which is
+also why `scripts/check-buffering.sh`'s playback check fails on the previous
+commit.
+
+---
+
 ## Part 2 — Recommended next features
+
+> Most of this list has shipped (Parts 1b–1f). Still open: Sparkle silent
+> auto-update (15), a configurable history folder (13), a local podcast feed for
+> narrations, and lowering other apps' audio while narrating.
 
 Each item lists **what**, **why**, **approach**, and rough **effort** (S/M/L).
 

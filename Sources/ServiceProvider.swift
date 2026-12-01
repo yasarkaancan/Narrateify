@@ -19,4 +19,31 @@ final class ServiceProvider: NSObject {
         }
         Task { @MainActor in AppState.shared.narrate(text) }
     }
+
+    /// "Add to Narrateify Inbox" — save the selection to listen to later.
+    @objc func addToInbox(_ pboard: NSPasteboard,
+                          userData: String?,
+                          error: AutoreleasingUnsafeMutablePointer<NSString>?) {
+        guard let text = Self.text(from: pboard, error: error) else { return }
+        Task { @MainActor in AppState.shared.addToInbox(text) }
+    }
+
+    /// "Summarize with Narrateify" — hear a short spoken summary.
+    @objc func summarizeSelection(_ pboard: NSPasteboard,
+                                  userData: String?,
+                                  error: AutoreleasingUnsafeMutablePointer<NSString>?) {
+        guard let text = Self.text(from: pboard, error: error) else { return }
+        Task { @MainActor in AppState.shared.summarizeAndNarrate(text) }
+    }
+
+    private static func text(from pboard: NSPasteboard,
+                             error: AutoreleasingUnsafeMutablePointer<NSString>?) -> String? {
+        let text = pboard.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else {
+            error?.pointee = "No text was provided." as NSString
+            return nil
+        }
+        return text
+    }
 }

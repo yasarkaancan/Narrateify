@@ -272,7 +272,7 @@ final class KokoroServer: ObservableObject {
     /// A minimal stdlib HTTP server wrapping `kokoro.KPipeline`. No web
     /// framework — only the venv's `kokoro`, `soundfile`, and `numpy`.
     private static let serverScriptSource = """
-    import io, json, argparse, threading
+    import io, json, base64, argparse, threading
     import numpy as np
     import soundfile as sf
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -294,22 +294,35 @@ final class KokoroServer: ObservableObject {
             pipelines[lang_code] = KPipeline(lang_code=lang_code)
         return pipelines[lang_code]
 
-    def synth(text, voice, speed):
+    def synth(text, voice, speed, timestamps=False):
         with synth_lock:
-            return _synth(text, voice, speed)
+            return _synth(text, voice, speed, timestamps)
 
-    def _synth(text, voice, speed):
+    def _synth(text, voice, speed, timestamps=False):
         lang = voice[0] if voice else "a"
         pipe = get_pipeline(lang)
         parts = []
+        words = []
+        offset = 0.0
         for item in pipe(text, voice=voice, speed=speed):
-            parts.append(item[2])
+            audio = item[2]
+            if audio is None:
+                continue
+            parts.append(audio)
+            if timestamps:
+                # Kokoro reports per-token start times relative to this segment.
+                for tok in (getattr(item, "tokens", None) or []):
+                    start = getattr(tok, "start_ts", None)
+                    if start is None:
+                        continue
+                    words.append({"text": getattr(tok, "text", ""), "start": offset + float(start)})
+            offset += len(audio) / 24000.0
         if not parts:
-            return b""
+            return b"", words
         audio = np.concatenate(parts)
         buf = io.BytesIO()
         sf.write(buf, audio, 24000, format="WAV")
-        return buf.getvalue()
+        return buf.getvalue(), words
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body=b"", ctype="application/octet-stream"):
@@ -341,10 +354,15 @@ final class KokoroServer: ObservableObject {
             text = payload.get("input", "")
             voice = payload.get("voice", "af_heart")
             speed = float(payload.get("speed", 1.0))
+            want_ts = bool(payload.get("timestamps", False))
             try:
-                wav = synth(text, voice, speed)
+                wav, words = synth(text, voice, speed, want_ts)
                 if not wav:
                     self._send(500, b'{"error":"empty audio"}', "application/json")
+                elif want_ts:
+                    body = json.dumps({"audio_base64": base64.b64encode(wav).decode("ascii"),
+                                       "words": words}).encode()
+                    self._send(200, body, "application/json")
                 else:
                     self._send(200, wav, "audio/wav")
             except Exception as e:

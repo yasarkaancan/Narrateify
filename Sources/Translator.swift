@@ -100,39 +100,13 @@ struct Translator {
 
     /// One chat-completions round-trip for a single chunk.
     private func translateOne(_ text: String) async throws -> String {
-        var request = URLRequest(url: URL(string: "https://api.openai.com/v1/chat/completions")!)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 120
-
-        let body: [String: Any] = [
-            "model": model,
-            "temperature": 0.2,
-            "messages": [
-                ["role": "system", "content": Self.systemPrompt(targetLanguageName: target.englishName)],
-                ["role": "user", "content": text]
-            ]
-        ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw TranslateError.empty }
-        guard (200..<300).contains(http.statusCode) else {
-            throw TranslateError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        do {
+            return try await OpenAIChat(apiKey: apiKey, model: model)
+                .complete(system: Self.systemPrompt(targetLanguageName: target.englishName), user: text)
+        } catch OpenAIChat.ChatError.http(let code, let body) {
+            throw TranslateError.http(code, body)
+        } catch OpenAIChat.ChatError.empty {
+            throw TranslateError.empty
         }
-
-        struct ChatResponse: Decodable {
-            struct Choice: Decodable {
-                struct Message: Decodable { let content: String }
-                let message: Message
-            }
-            let choices: [Choice]
-        }
-        let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
-        let content = decoded.choices.first?.message.content
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !content.isEmpty else { throw TranslateError.empty }
-        return content
     }
 }

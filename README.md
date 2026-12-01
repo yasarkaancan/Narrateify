@@ -27,6 +27,11 @@ running entirely **locally and free** on your Mac.
   | `⌃⌥S` | Drag-select a **screen region**, OCR it, and narrate the text |
   | `⌃⌥V` | Narrate whatever text is on the **clipboard** |
   | `⌃⌥N` | Open **Quick Narrate** (type or paste text) |
+  | `⌃⌥F` | **Read from here**: from the text cursor (or the text under the pointer) to the end |
+  | `⌃⌥T` | Speak a **summary** of the selected text |
+  | `⌃⌥L` | Add the selection to your **Inbox** (listen later) |
+  | `⌃⌥C` | **Continue listening** where you left off |
+  | `⌃⌥[` / `⌃⌥]` | Previous / next **sentence** |
   | `⌃⌥Space` | Play / pause the current narration |
   | `⌃⌥X` | Stop playback |
 
@@ -39,8 +44,34 @@ running entirely **locally and free** on your Mac.
   - **Kokoro-82M** (local) — fast, lightweight, free & offline.
   - **Chatterbox** (local) — expressive, multilingual (23 languages), free & offline.
 - **Quick Narrate** window (`⌃⌥N`) — type or paste text and narrate it directly.
-- **File narration** — narrate **PDF / txt / rtf / Markdown** files (one or
-  many), with a **reading queue** that plays items back-to-back.
+- **File narration** — narrate **PDF, EPUB, Word (.docx/.doc), OpenDocument,
+  RTF, HTML, Markdown and text** files (one or many), with a **reading queue**
+  that plays items back-to-back.
+- **Long-form listening** — **resume where you left off**, skip by
+  **sentence** or **chapter** (chapters come from EPUB chapters, PDF bookmarks,
+  document headings, or detected section titles), and a **follow-along
+  transcript** that highlights each word for *every* engine (exact timing for
+  ElevenLabs and Kokoro) and seeks when you click.
+- **Audiobook export** — save any recording, or a whole History group, as a
+  chaptered **.m4b** for Apple Books and other audiobook players.
+- **Read-later Inbox** — save text or links from anywhere; while your Mac is
+  idle and plugged in they're prepared with a free voice so they play
+  instantly.
+- **Summarize, then narrate** — hear a 1–5 minute spoken summary of a long
+  article or paper (uses your OpenAI key).
+- **Speaks math, code and tables** — LaTeX and math symbols are read as words,
+  code blocks become a short note, and tables are read row by row.
+- **Multiple voices** — quoted dialogue in a second voice, or a separate voice
+  per speaker in transcripts and chats.
+- **Voice cloning (Chatterbox)** — record or import a short sample and narrate
+  in that voice, entirely on your Mac.
+- **Shortcuts & automation** — Shortcuts actions (Narrate Text / Web Page /
+  Document, Add to Inbox, Make Narration Audio File, Continue Listening, …) and
+  `narrateify://` links (see *Settings → General → Automation*).
+- **Cost control** — identical requests replay the saved recording for free,
+  and expensive cloud narrations ask first, offering a free voice instead.
+- **Pauses during calls** — narration pauses when another app starts using
+  the microphone and resumes afterwards.
 - **Streaming playback** *(optional)* — starts playing the first part while the
   rest is still synthesizing, for long text.
 - **Floating overlay** that shows synthesis progress and turns into a draggable
@@ -53,6 +84,9 @@ running entirely **locally and free** on your Mac.
   switch in one click.
 - **Live highlighting** — read text in a reader window that highlights each word
   as the Apple voice speaks it.
+- **Selection without the clipboard** — selected text is read through the
+  Accessibility API; apps that don't support it fall back to ⌘C, after which
+  your clipboard is restored.
 - **Auto-narrate the clipboard** *(optional)* — reads anything you copy.
 - **History** with grouping, color-coding, sort, **search**, and filter — replay,
   **share** (AirDrop/Messages/Mail/Files, with friendly filenames), or reveal any
@@ -108,8 +142,10 @@ menu bar on launch.
 
 On first use of a hotkey, macOS will prompt for:
 
-- **Accessibility** — to read selected text (it synthesizes `⌘C`).
+- **Accessibility** — to read selected text and "read from here".
 - **Screen Recording** — for the screenshot-OCR feature.
+- **Microphone** *(only if you record a voice clone)* — the sample stays on
+  your Mac.
 
 Grant both in **System Settings → Privacy & Security**, then **quit and
 relaunch** (permission changes need a restart to take effect).
@@ -208,12 +244,24 @@ In **Settings → General → Startup** you can **Launch at login** and
 | `AppState.swift` | Settings + the capture → synthesize → play pipeline |
 | `HotKeyManager.swift` | System-wide hotkeys via Carbon `RegisterEventHotKey` |
 | `Shortcuts.swift` | Editable shortcut bindings + the recorder UI |
-| `TextCapture.swift` | Reads selected text by synthesizing `⌘C` |
+| `TextCapture.swift` | Reads the selection (Accessibility first, then `⌘C` with clipboard restore) |
+| `AXText.swift` | Accessibility text reading: selection, "read from here" |
+| `NarrationEngine.swift` | Voice config, cache key, cost check, and the render pipeline |
+| `Timeline.swift` | Word/sentence/chapter timing, heading detection |
+| `TranscriptWindow.swift` | Follow-along transcript with click-to-seek |
+| `AudiobookExporter.swift` / `MP4Chapters.swift` | Chaptered .m4b export (chapter atoms) |
+| `Inbox.swift` | Read-later list + background preparation |
+| `Summarizer.swift` / `OpenAIChat.swift` | Spoken summaries; shared OpenAI chat client |
+| `SpokenFormatter.swift` | Math, code-block and table speech |
+| `VoiceCasting.swift` | Dialogue / speaker-label voice segmentation |
+| `VoiceClones.swift` | Chatterbox voice-clone clips (record/import) |
+| `CallMonitor.swift` | Pause narration while the microphone is in use |
+| `URLCommand.swift` / `AppIntents.swift` | `narrateify://` links and Shortcuts actions |
 | `ScreenshotOCR.swift` | Native region capture + Vision OCR |
 | `TTSProvider.swift` | Provider protocol + OpenAI/Kokoro/Chatterbox clients |
 | `AppleTTS.swift` | Built-in on-device `AVSpeechSynthesizer` engine → WAV |
 | `QuickNarrate.swift` | Type/paste-to-narrate window |
-| `FileNarration.swift` | Document text extraction + reading-queue model |
+| `FileNarration.swift` | Document extraction (PDF/EPUB/DOCX/HTML/…) + reading-queue model |
 | `LiveReader.swift` | Word-highlighting reader (live Apple speech) |
 | `NowPlaying.swift` | Now Playing / media-key integration |
 | `Presets.swift` | Saved voice presets + their Settings section |
@@ -263,9 +311,11 @@ compares the running version against the latest release tag, so the tag
 
 ## Roadmap / known limitations
 
-- **Selection capture** uses the clipboard-copy trick (briefly overwrites the
-  clipboard, works only where `⌘C` copies). A future version could read
-  `kAXSelectedTextAttribute` via the Accessibility API and fall back to copy.
+- **Selection capture** reads `kAXSelectedTextAttribute` first; apps that don't
+  expose it (some web views, Electron apps) still need the `⌘C` fallback, which
+  only works where `⌘C` copies.
+- **Word timing** is exact for ElevenLabs and Kokoro and estimated for the other
+  engines (shown as such in the transcript).
 - **Streaming:** an opt-in streaming mode (Settings → General → Playback) starts
   playback while later chunks synthesize. Cross-chunk scrubbing is limited in
   that mode; a true `AVAudioEngine` scheduler would make it gapless and seekable.

@@ -17,6 +17,31 @@ struct NarrationRecord: Codable, Identifiable, Hashable {
     let modelId: String
     var engine: String?          // e.g. "ElevenLabs" or "Kokoro (local)"
     var groupId: UUID?           // which group it's filed under (nil = ungrouped)
+    /// Document/article title when known (file name, web page title, …).
+    var title: String?
+    /// Fingerprint of text + voice settings; identical requests replay this
+    /// recording instead of synthesizing (and paying) again.
+    var cacheKey: String?
+    /// Where playback was left off (nil = not started or finished).
+    var position: TimeInterval?
+    var lastPlayedAt: Date?
+    /// True once played to the end.
+    var completed: Bool?
+    /// A `<id>.timeline.json` sidecar with word/sentence/chapter timing exists.
+    var hasTimeline: Bool?
+
+    /// The best short name for menus, Now Playing, and exports.
+    var displayTitle: String {
+        if let title, !title.trimmingCharacters(in: .whitespaces).isEmpty { return title }
+        let p = preview
+        return p.isEmpty ? "Narration" : p
+    }
+
+    /// Progress 0…1 for a partially listened recording, else nil.
+    var progress: Double? {
+        guard let position, duration > 0, completed != true else { return nil }
+        return min(max(position / duration, 0), 1)
+    }
 
     /// Short single-line preview for list rows.
     var preview: String {
@@ -141,6 +166,62 @@ final class NarrationHistory: ObservableObject {
         directory.appendingPathComponent(record.fileName)
     }
 
+    func record(id: UUID) -> NarrationRecord? {
+        records.first { $0.id == id }
+    }
+
+    /// A saved recording with this cache key whose audio is still on disk.
+    func record(forCacheKey key: String) -> NarrationRecord? {
+        records.first { $0.cacheKey == key && FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+    }
+
+    // MARK: Timeline sidecar
+
+    private func timelineURL(for id: UUID) -> URL {
+        directory.appendingPathComponent("\(id.uuidString).timeline.json")
+    }
+
+    func timeline(for record: NarrationRecord) -> NarrationTimeline? {
+        guard record.hasTimeline == true,
+              let data = try? Data(contentsOf: timelineURL(for: record.id)) else { return nil }
+        return try? JSONDecoder().decode(NarrationTimeline.self, from: data)
+    }
+
+    // MARK: Resume position
+
+    /// Remember where playback is. Positions in the first few seconds or the
+    /// last few seconds count as "not started" / "finished".
+    func setPosition(_ id: UUID, _ time: TimeInterval) {
+        guard let i = records.firstIndex(where: { $0.id == id }) else { return }
+        let duration = records[i].duration
+        if duration > 0, time >= duration - 3 {
+            records[i].position = nil
+            records[i].completed = true
+        } else if time < 3 {
+            records[i].position = nil
+        } else {
+            records[i].position = time
+            records[i].completed = false
+        }
+        records[i].lastPlayedAt = Date()
+        persist()
+    }
+
+    func markFinished(_ id: UUID) {
+        guard let i = records.firstIndex(where: { $0.id == id }) else { return }
+        records[i].position = nil
+        records[i].completed = true
+        records[i].lastPlayedAt = Date()
+        persist()
+    }
+
+    /// The most recently played recording that was left part-way through.
+    var continueListening: NarrationRecord? {
+        records
+            .filter { $0.position != nil && $0.completed != true }
+            .max { ($0.lastPlayedAt ?? $0.date) < ($1.lastPlayedAt ?? $1.date) }
+    }
+
     /// A temp copy of a recording's audio with a human-friendly filename
     /// (e.g. "Narrateify 2026-06-20 — Hello there.mp3"), suitable for Share/Save
     /// instead of the raw `<uuid>.mp3` on disk. Each record gets its own temp
@@ -186,7 +267,10 @@ final class NarrationHistory: ObservableObject {
               modelId: String,
               credits: Double,
               estimatedCost: Double,
-              fileExtension: String) throws -> NarrationRecord {
+              fileExtension: String,
+              title: String? = nil,
+              cacheKey: String? = nil,
+              timeline: NarrationTimeline? = nil) throws -> NarrationRecord {
         let id = UUID()
         let fileName = "\(id.uuidString).\(fileExtension)"
         let url = directory.appendingPathComponent(fileName)
@@ -194,7 +278,12 @@ final class NarrationHistory: ObservableObject {
 
         let duration = (try? AVAudioPlayer(data: audio))?.duration ?? 0
 
-        let record = NarrationRecord(
+        var savedTimeline = false
+        if let timeline, !timeline.isEmpty, let data = try? JSONEncoder().encode(timeline) {
+            savedTimeline = (try? data.write(to: timelineURL(for: id))) != nil
+        }
+
+        var record = NarrationRecord(
             id: id,
             date: Date(),
             text: text,
@@ -208,6 +297,9 @@ final class NarrationHistory: ObservableObject {
             modelId: modelId,
             engine: engine
         )
+        record.title = title
+        record.cacheKey = cacheKey
+        record.hasTimeline = savedTimeline
         records.insert(record, at: 0)
         persist()
         return record
@@ -215,6 +307,7 @@ final class NarrationHistory: ObservableObject {
 
     func delete(_ record: NarrationRecord) {
         try? FileManager.default.removeItem(at: fileURL(for: record))
+        try? FileManager.default.removeItem(at: timelineURL(for: record.id))
         records.removeAll { $0.id == record.id }
         persist()
     }
@@ -226,6 +319,7 @@ final class NarrationHistory: ObservableObject {
         guard maxItems > 0, records.count > maxItems else { return }
         for record in records[maxItems...] {
             try? FileManager.default.removeItem(at: fileURL(for: record))
+            try? FileManager.default.removeItem(at: timelineURL(for: record.id))
         }
         records.removeLast(records.count - maxItems)
         persist()

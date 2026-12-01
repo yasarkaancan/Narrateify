@@ -307,6 +307,12 @@ private struct GroupCardView: View {
                     Label("Export Recordings…", systemImage: "square.and.arrow.up.on.square")
                 }
                 .disabled(records.isEmpty)
+                Button {
+                    state.exportAudiobook(records: records.sorted { $0.date < $1.date }, title: group.name)
+                } label: {
+                    Label("Export as Audiobook (.m4b)…", systemImage: "books.vertical")
+                }
+                .disabled(records.isEmpty)
                 Divider()
                 Button(role: .destructive) {
                     withAnimation(.snappy) { state.history.deleteGroup(group.id) }
@@ -396,8 +402,21 @@ struct HistoryRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            if let title = record.title, !title.isEmpty {
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+            }
             Text(record.preview.isEmpty ? "(empty)" : record.preview)
                 .lineLimit(2)
+
+            if let progress = record.progress {
+                HStack(spacing: 6) {
+                    ProgressView(value: progress).controlSize(.mini)
+                    Text("\(formatDuration(record.position ?? 0)) of \(formatDuration(record.duration))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .help("Play resumes here")
+            }
 
             HStack(spacing: 10) {
                 label("clock", formatDuration(record.duration))
@@ -437,9 +456,35 @@ struct HistoryRow: View {
                                                                        : record.preview)) {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
-                Button { saveAs() } label: {
-                    Label("Save As…", systemImage: "square.and.arrow.down")
+                Menu {
+                    Button { saveAs() } label: {
+                        Label("Save As…", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        state.exportAudiobook(records: [record], title: record.displayTitle)
+                    } label: {
+                        Label("Export as Audiobook (.m4b)…", systemImage: "books.vertical")
+                    }
+                    if record.hasTimeline == true {
+                        Button {
+                            state.play(record)
+                            TranscriptWindow.shared.show()
+                        } label: {
+                            Label("Play with Transcript", systemImage: "text.quote")
+                        }
+                    }
+                    if record.position != nil {
+                        Button {
+                            state.play(record, resume: false)
+                        } label: {
+                            Label("Play from Beginning", systemImage: "backward.end")
+                        }
+                    }
+                } label: {
+                    Label("More", systemImage: "ellipsis.circle")
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
                 moveMenu
                 Button(role: .destructive) {
                     withAnimation(.snappy) { state.delete(record) }

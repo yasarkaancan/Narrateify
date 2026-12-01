@@ -17,7 +17,9 @@ final class NowPlayingController {
                   pause: @escaping () -> Void,
                   toggle: @escaping () -> Void,
                   skipBy: @escaping (Double) -> Void,
-                  seekTo: @escaping (Double) -> Void) {
+                  seekTo: @escaping (Double) -> Void,
+                  next: @escaping () -> Void,
+                  previous: @escaping () -> Void) {
         guard !activated else { return }
         activated = true
 
@@ -38,9 +40,12 @@ final class NowPlayingController {
             let by = (event as? MPSkipIntervalCommandEvent)?.interval ?? 5
             skipBy(-by); return .success
         }
-        // No real "tracks", so map next/previous onto skip too.
-        c.nextTrackCommand.isEnabled = false
-        c.previousTrackCommand.isEnabled = false
+        // Next/previous "track" = next/previous chapter (or sentence when the
+        // narration has no chapters).
+        c.nextTrackCommand.isEnabled = true
+        c.previousTrackCommand.isEnabled = true
+        c.nextTrackCommand.addTarget { _ in next(); return .success }
+        c.previousTrackCommand.addTarget { _ in previous(); return .success }
 
         c.changePlaybackPositionCommand.addTarget { event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }

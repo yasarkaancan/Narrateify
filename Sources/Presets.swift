@@ -25,6 +25,8 @@ struct VoicePreset: Codable, Identifiable, Equatable {
     var chatterboxLanguage: String
     var chatterboxExaggeration: Double
     var chatterboxCfgWeight: Double
+    /// Chatterbox voice-clone id (optional so older presets still decode).
+    var chatterboxClone: String?
 
     /// Friendly one-line summary for the row subtitle.
     var summary: String {

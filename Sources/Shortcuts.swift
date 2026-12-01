@@ -107,6 +107,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
     case quickNarrate
     case togglePlayback
     case stop
+    case readFromHere
+    case summarizeSelection
+    case addSelectionToInbox
+    case continueListening
+    case previousSentence
+    case nextSentence
 
     var id: String { rawValue }
 
@@ -118,6 +124,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .quickNarrate:      return "Quick Narrate window"
         case .togglePlayback:    return "Play / pause"
         case .stop:              return "Stop playback"
+        case .readFromHere:      return "Read from here"
+        case .summarizeSelection: return "Summarize selection"
+        case .addSelectionToInbox: return "Add selection to Inbox"
+        case .continueListening: return "Continue listening"
+        case .previousSentence:  return "Previous sentence"
+        case .nextSentence:      return "Next sentence"
         }
     }
 
@@ -131,6 +143,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .quickNarrate:      return Shortcut(keyCode: UInt32(kVK_ANSI_N), carbonModifiers: mods)
         case .togglePlayback:    return Shortcut(keyCode: UInt32(kVK_Space), carbonModifiers: mods)
         case .stop:              return Shortcut(keyCode: UInt32(kVK_ANSI_X), carbonModifiers: mods)
+        case .readFromHere:      return Shortcut(keyCode: UInt32(kVK_ANSI_F), carbonModifiers: mods)
+        case .summarizeSelection: return Shortcut(keyCode: UInt32(kVK_ANSI_T), carbonModifiers: mods)
+        case .addSelectionToInbox: return Shortcut(keyCode: UInt32(kVK_ANSI_L), carbonModifiers: mods)
+        case .continueListening: return Shortcut(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: mods)
+        // Brackets, not arrows: ⌃⌥ + arrows are VoiceOver's navigation keys.
+        case .previousSentence:  return Shortcut(keyCode: UInt32(kVK_ANSI_LeftBracket), carbonModifiers: mods)
+        case .nextSentence:      return Shortcut(keyCode: UInt32(kVK_ANSI_RightBracket), carbonModifiers: mods)
         }
     }
 
@@ -145,6 +164,12 @@ enum ShortcutAction: String, CaseIterable, Identifiable {
         case .quickNarrate:      AppState.shared.showQuickNarrate()
         case .togglePlayback:    AppState.shared.audio.togglePlayPause()
         case .stop:              AppState.shared.stop()
+        case .readFromHere:      AppState.shared.readFromHere()
+        case .summarizeSelection: AppState.shared.summarizeSelection()
+        case .addSelectionToInbox: AppState.shared.addSelectionToInbox()
+        case .continueListening: AppState.shared.continueListening()
+        case .previousSentence:  AppState.shared.skipSentence(-1)
+        case .nextSentence:      AppState.shared.skipSentence(1)
         }
     }
 }

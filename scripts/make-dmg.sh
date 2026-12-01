@@ -88,7 +88,10 @@ if [ -n "$SIGN_ID" ]; then
     signed=false
     for attempt in 1 2 3; do
         xattr -cr "$STAGED_APP"
+        # Keep the entitlements (microphone input for voice cloning) — a
+        # --force re-sign drops them unless they're passed again.
         if out="$(codesign --force --options runtime --timestamp \
+                      --entitlements "$ROOT/Narrateify.entitlements" \
                       --sign "$SIGN_ID" "$STAGED_APP" 2>&1)"; then
             # Verify via a captured string, NOT `… | grep -q`: grep -q closes the
             # pipe on first match, codesign dies with SIGPIPE, and `set -o

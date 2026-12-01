@@ -79,6 +79,70 @@ struct ElevenLabsClient {
         return data
     }
 
+    /// Same synthesis via the `/with-timestamps` endpoint, which returns the
+    /// MP3 plus per-character alignment at no extra cost. The request has
+    /// already been billed, so a response we can't decode is an error — never
+    /// a second (paid) request to the plain endpoint.
+    func synthesizeTimed(text: String) async throws -> SynthesisResult {
+        guard !apiKey.isEmpty, !voiceId.isEmpty else { throw ClientError.missingConfig }
+        let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceId)/with-timestamps")!
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(apiKey, forHTTPHeaderField: "xi-api-key")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let body: [String: Any] = [
+            "text": text,
+            "model_id": modelId,
+            "voice_settings": [
+                "stability": settings.stability,
+                "similarity_boost": settings.similarityBoost,
+                "speed": settings.speed
+            ]
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ClientError.empty }
+        guard (200..<300).contains(http.statusCode) else {
+            throw ClientError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        }
+        struct Timed: Decodable {
+            struct Alignment: Decodable {
+                let characters: [String]
+                let character_start_times_seconds: [Double]
+            }
+            let audio_base64: String
+            let alignment: Alignment?
+        }
+        guard let timed = try? JSONDecoder().decode(Timed.self, from: data),
+              let audio = Data(base64Encoded: timed.audio_base64), !audio.isEmpty else {
+            throw ClientError.empty
+        }
+        var anchors: [TimeAnchor] = []
+        if let a = timed.alignment {
+            anchors = Self.wordAnchors(characters: a.characters,
+                                       startTimes: a.character_start_times_seconds)
+        }
+        return SynthesisResult(audio: audio, anchors: anchors.isEmpty ? nil : anchors)
+    }
+
+    /// One anchor per word: the start time of each character that follows
+    /// whitespace. Characters map 1:1 onto the request text, so UTF-16 offsets
+    /// accumulate from each character's own length.
+    static func wordAnchors(characters: [String], startTimes: [Double]) -> [TimeAnchor] {
+        var out: [TimeAnchor] = []
+        var offset = 0
+        var previousWasSpace = true
+        for (i, ch) in characters.enumerated() where i < startTimes.count {
+            let isSpace = ch.allSatisfy { $0.isWhitespace }
+            if !isSpace && previousWasSpace { out.append(TimeAnchor(offset: offset, time: startTimes[i])) }
+            previousWasSpace = isSpace
+            offset += (ch as NSString).length
+        }
+        return out
+    }
+
     /// Fetches the account's available voices so the user can pick one in Settings.
     static func fetchVoices(apiKey: String) async throws -> [Voice] {
         guard !apiKey.isEmpty else { throw ClientError.missingConfig }
@@ -100,6 +164,10 @@ struct ElevenLabsClient {
 
 /// Splits long text into request-sized chunks at sentence boundaries.
 /// ElevenLabs caps a single request at 5,000 characters; we stay well under.
+///
+/// Chunks preserve the original characters exactly (including line breaks),
+/// so `chunks.joined()` equals the trimmed input. The narration timeline relies
+/// on this to map transcript positions and headings onto audio time.
 enum TextChunker {
     static func chunk(_ text: String, maxLength: Int = 2500) -> [String] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,13 +177,7 @@ enum TextChunker {
         var chunks: [String] = []
         var current = ""
 
-        // Naive sentence split; good enough for narration.
-        let normalized = trimmed.replacingOccurrences(of: "\n", with: " ")
-        let sentences = normalized.components(separatedBy: ". ")
-
-        for (i, sentence) in sentences.enumerated() {
-            let piece = (i < sentences.count - 1) ? sentence + ". " : sentence
-
+        for piece in sentencePieces(trimmed) {
             if current.count + piece.count > maxLength {
                 if !current.isEmpty {
                     chunks.append(current)
@@ -133,6 +195,22 @@ enum TextChunker {
         }
         if !current.isEmpty { chunks.append(current) }
         return chunks
+    }
+
+    /// Sentences with their trailing whitespace attached, split after
+    /// `.`, `!`, `?` or `…` (plus any closing quote/bracket) followed by space.
+    static func sentencePieces(_ text: String) -> [String] {
+        guard let re = try? NSRegularExpression(pattern: "[.!?…]+[\"'”’)\\]]*\\s+") else { return [text] }
+        let ns = text as NSString
+        var pieces: [String] = []
+        var start = 0
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let end = m.range.location + m.range.length
+            pieces.append(ns.substring(with: NSRange(location: start, length: end - start)))
+            start = end
+        }
+        if start < ns.length { pieces.append(ns.substring(from: start)) }
+        return pieces
     }
 
     private static func hardSplit(_ s: String, maxLength: Int) -> [String] {

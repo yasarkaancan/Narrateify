@@ -128,7 +128,8 @@ final class ChatterboxServer: ObservableObject {
 
         let p = Process()
         p.executableURL = venvPython
-        p.arguments = [serverScript.path, "--port", "\(port)"]
+        p.arguments = [serverScript.path, "--port", "\(port)",
+                       "--voices-dir", VoiceCloneStore.directory.path]
         var env = ProcessInfo.processInfo.environment
         env["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"   // Apple-silicon GPU fallback
         // Keep all downloaded weights under ~/.narrateify so disk accounting is
@@ -290,7 +291,7 @@ final class ChatterboxServer: ObservableObject {
     /// "voice" maps to a `language_id`; `exaggeration` / `cfg_weight` are the
     /// model's expressiveness knobs. Output is 24-ish kHz WAV (model.sr).
     private static let serverScriptSource = """
-    import io, json, argparse, threading
+    import io, os, json, argparse, threading
     import numpy as np
     import soundfile as sf
     import torch
@@ -305,6 +306,18 @@ final class ChatterboxServer: ObservableObject {
     model = None
     model_sr = 24000
     load_error = None
+    VOICES_DIR = None
+
+    def resolve_prompt(path):
+        # Voice-cloning reference clips must live in the app's voices folder;
+        # anything else is refused so the server can't be used to read files.
+        if not path or not VOICES_DIR:
+            return None
+        real = os.path.realpath(path)
+        root = os.path.realpath(VOICES_DIR) + os.sep
+        if not real.startswith(root) or not os.path.isfile(real):
+            raise ValueError("reference clip not found in voices folder")
+        return real
 
     def pick_device():
         try:
@@ -354,16 +367,17 @@ final class ChatterboxServer: ObservableObject {
         except Exception:
             pass
 
-    def synth(text, language_id, exaggeration, cfg_weight):
+    def synth(text, language_id, exaggeration, cfg_weight, prompt=None):
         import time
         m = load_model()
         t0 = time.time()
+        extra = {"audio_prompt_path": prompt} if prompt else {}
         try:
             wav = m.generate(text, language_id=language_id,
-                             exaggeration=exaggeration, cfg_weight=cfg_weight)
+                             exaggeration=exaggeration, cfg_weight=cfg_weight, **extra)
         except TypeError:
             # Older/newer signatures may not accept the knobs.
-            wav = m.generate(text, language_id=language_id)
+            wav = m.generate(text, language_id=language_id, **extra)
         audio = wav.detach().cpu().numpy().squeeze()
         dur = len(audio) / float(model_sr) if model_sr else 0.0
         elapsed = time.time() - t0
@@ -418,7 +432,12 @@ final class ChatterboxServer: ObservableObject {
             exaggeration = float(payload.get("exaggeration", 0.5))
             cfg_weight = float(payload.get("cfg_weight", 0.5))
             try:
-                wav = synth(text, voice, exaggeration, cfg_weight)
+                prompt = resolve_prompt(payload.get("audio_prompt"))
+            except ValueError as e:
+                self._send(400, json.dumps({"error": str(e)}).encode(), "application/json")
+                return
+            try:
+                wav = synth(text, voice, exaggeration, cfg_weight, prompt)
                 if not wav:
                     self._send(500, b'{"error":"empty audio"}', "application/json")
                 else:
@@ -442,7 +461,10 @@ final class ChatterboxServer: ObservableObject {
     def main():
         parser = argparse.ArgumentParser()
         parser.add_argument("--port", type=int, default=8766)
+        parser.add_argument("--voices-dir", default=None)
         args = parser.parse_args()
+        global VOICES_DIR
+        VOICES_DIR = args.voices_dir
         server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
         print("chatterbox server listening on port", args.port, flush=True)
         threading.Thread(target=warmup, daemon=True).start()

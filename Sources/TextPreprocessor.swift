@@ -49,6 +49,8 @@ struct TextPreprocessor {
     var simplifyURLs = true
     var citationMode: CitationCleanupMode = .none
     var pronunciations: [PronunciationRule] = []
+    /// Speak math, summarize code blocks, and read tables row by row.
+    var speakStructures = false
 
     func process(_ text: String) -> String {
         var s = text
@@ -57,6 +59,8 @@ struct TextPreprocessor {
         // Academic cleanup runs while line breaks are still present (needed for
         // de-hyphenation) and before markdown/URL handling.
         if citationMode != .none { s = Self.cleanCitations(s, mode: citationMode) }
+        // Math/code/tables before markdown stripping eats the fences and pipes.
+        if speakStructures { s = SpokenFormatter.apply(s) }
         // Markdown first: the URL stage's `\S*` would otherwise swallow the
         // closing ")" of a `[label](https://…)` link and leave "[label](host".
         if stripMarkdown { s = Self.stripMarkdown(from: s) }

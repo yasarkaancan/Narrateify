@@ -19,7 +19,7 @@ enum ArticleExtractor {
     }
 
     @MainActor
-    static func fetch(_ url: URL) async throws -> (title: String, text: String) {
+    static func fetch(_ url: URL) async throws -> ExtractedDocument {
         var request = URLRequest(url: url)
         request.setValue("Mozilla/5.0 (Macintosh) Narrateify", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 30
@@ -36,9 +36,10 @@ enum ArticleExtractor {
         let title = firstMatch("<title[^>]*>([\\s\\S]*?)</title>", in: html)
             .map(htmlToText) ?? (url.host ?? "Article")
         let fragment = mainContent(of: html) ?? html
-        let text = htmlToText(fragment)
-        guard !text.isEmpty else { throw ExtractError.empty }
-        return (title.trimmingCharacters(in: .whitespacesAndNewlines), text)
+        let doc = htmlDocument(fragment)
+        guard !doc.text.isEmpty else { throw ExtractError.empty }
+        return ExtractedDocument(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                 text: doc.text, headings: doc.headings)
     }
 
     // MARK: HTML helpers
@@ -51,8 +52,28 @@ enum ArticleExtractor {
         return firstMatch("<body[^>]*>([\\s\\S]*?)</body>", in: html)
     }
 
+    /// HTML → paragraph-separated text plus headings (from font sizes), for
+    /// chapter navigation. Must run on the main thread (WebKit HTML import).
+    @MainActor
+    static func htmlDocument(_ html: String) -> (text: String, headings: [String]) {
+        var s = html
+        for tag in ["script", "style", "nav", "header", "footer", "aside", "form"] {
+            s = remove("<\(tag)[\\s\\S]*?</\(tag)>", from: s)
+        }
+        if let data = s.data(using: .utf8),
+           let attributed = try? NSAttributedString(
+            data: data,
+            options: [.documentType: NSAttributedString.DocumentType.html,
+                      .characterEncoding: String.Encoding.utf8.rawValue],
+            documentAttributes: nil) {
+            let doc = AttributedTextExtractor.extract(attributed)
+            return (doc.text, doc.headings)
+        }
+        return (htmlToText(html), [])
+    }
+
     /// Strips boilerplate elements, then renders the HTML to plain text.
-    private static func htmlToText(_ html: String) -> String {
+    static func htmlToText(_ html: String) -> String {
         var s = html
         for tag in ["script", "style", "nav", "header", "footer", "aside", "form"] {
             s = remove("<\(tag)[\\s\\S]*?</\(tag)>", from: s)

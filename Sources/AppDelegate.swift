@@ -40,6 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { @MainActor in await AppState.shared.updateChecker.check() }
     }
 
+    /// `narrateify://` links (see URLCommand).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let command = URLCommand.parse(url) else { continue }
+            MainActor.assumeIsolated { AppState.shared.handle(command) }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         // Don't leave orphaned local-server processes behind.
         MainActor.assumeIsolated { AppState.shared.shutdownServers() }

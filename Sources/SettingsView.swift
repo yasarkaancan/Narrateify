@@ -108,6 +108,8 @@ struct ModelsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            MultiVoiceSection()
         }
         .formStyle(.grouped)
     }
@@ -338,6 +340,8 @@ struct ModelsView: View {
                 }
             }
 
+            VoiceCloneSection()
+
             HStack(spacing: 10) {
                 switch state.chatterbox.status {
                 case .notInstalled:
@@ -466,7 +470,25 @@ struct GeneralView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Selection") {
+                Toggle("Read selected text via Accessibility first", isOn: $state.preferAXSelection)
+                Toggle("Restore the clipboard after copying a selection", isOn: $state.restoreClipboard)
+                Text("Most apps expose the selection directly, so Narrateify can read it "
+                     + "without touching your clipboard. Apps that don't (some browsers and "
+                     + "Electron apps) fall back to a quick ⌘C — after which your previous "
+                     + "clipboard is put back.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Playback") {
+                Toggle("Resume recordings where you left off", isOn: $state.resumePlayback)
+                Toggle("Pause while the microphone is in use (calls, meetings)",
+                       isOn: $state.pauseDuringCalls)
+                Text("When another app starts using the mic, narration pauses and picks up "
+                     + "again a moment after the call ends.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Stream playback (start sooner)", isOn: $state.streamPlayback)
                 Text("Begins playing as soon as the first part is ready, while the "
                      + "rest is still being synthesized — great for long text. You "
@@ -481,6 +503,13 @@ struct GeneralView: View {
                 Text("Strips markdown (**, #, links), reads URLs as just their host, "
                      + "and expands abbreviations like “e.g.” and “i.e.” so they're "
                      + "spoken naturally.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("Speak math, code & tables naturally", isOn: $state.speakStructures)
+                Text("Reads LaTeX and math symbols as words (“x squared over two”), "
+                     + "replaces code blocks with a short note instead of reading every "
+                     + "symbol, and reads tables row by row.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -517,6 +546,18 @@ struct GeneralView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Summaries") {
+                Picker("Summary length", selection: $state.summaryLength) {
+                    ForEach(SummaryLength.allCases) { Text($0.label).tag($0) }
+                }
+                Text("“Summarize” (⌃⌥T on a selection, Summarize Clipboard in the menu, "
+                     + "or the Services menu) speaks a short summary instead of the whole "
+                     + "text. Uses your OpenAI key; when translation is on, the summary is "
+                     + "written in the target language.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Screenshot") {
                 Toggle("Review recognized text before narrating",
                        isOn: $state.reviewScreenshotText)
@@ -530,6 +571,38 @@ struct GeneralView: View {
 
             Section("Pronunciations") {
                 PronunciationEditor()
+            }
+
+            Section("Cost & reuse") {
+                Toggle("Replay identical narrations instead of re-synthesizing",
+                       isOn: $state.reuseCachedAudio)
+                Text("Narrating the same text with the same voice plays the saved "
+                     + "recording — instant and free.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Confirm cloud narrations costing", selection: $state.costConfirmThreshold) {
+                    Text("Never ask").tag(0.0)
+                    Text("$0.05 or more").tag(0.05)
+                    Text("$0.10 or more").tag(0.10)
+                    Text("$0.25 or more").tag(0.25)
+                    Text("$0.50 or more").tag(0.50)
+                    Text("$1.00 or more").tag(1.0)
+                }
+                Text("Before an expensive ElevenLabs/OpenAI narration (or one that would "
+                     + "exceed your monthly budget), Narrateify shows the estimate and offers "
+                     + "a free voice instead.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Inbox") {
+                Toggle("Prepare Inbox items in the background", isOn: $state.inboxPrefetch)
+                Text("Save things to listen to later with ⌃⌥L, the Services menu, Shortcuts, "
+                     + "or narrateify://later links. When your Mac is idle and plugged in, "
+                     + "items are synthesized ahead of time with a free voice (Apple, Kokoro, "
+                     + "or Chatterbox) so they play instantly.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Clipboard") {
@@ -578,6 +651,19 @@ struct GeneralView: View {
 
             Section("Shortcuts") {
                 ShortcutsSettingsView()
+            }
+
+            Section("Automation") {
+                Text("Narrateify's actions are available in the Shortcuts app (Narrate Text, "
+                     + "Narrate Web Page, Narrate Document, Add to Inbox, Make Narration Audio "
+                     + "File, Continue Listening, …) and via links:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("narrateify://narrate?text=…  ·  narrateify://narrate?url=…\n"
+                     + "narrateify://summarize?url=…  ·  narrateify://later?url=…\n"
+                     + "narrateify://play-pause · stop · continue · next-sentence · next-chapter")
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
             }
 
             UsageSection()
@@ -698,3 +784,112 @@ struct PronunciationEditor: View {
 }
 
 // History lives in HistoryView.swift.
+
+
+// MARK: - Multiple voices
+
+/// Dialogue / speaker-label casting and the second voice for the active engine.
+struct MultiVoiceSection: View {
+    @EnvironmentObject var state: AppState
+
+    private var secondVoice: Binding<String> {
+        Binding(get: { state.secondVoices[state.provider.rawValue] ?? "" },
+                set: { state.secondVoices[state.provider.rawValue] = $0 })
+    }
+
+    var body: some View {
+        Section("Multiple voices") {
+            Picker("Use several voices for", selection: $state.multiVoiceMode) {
+                ForEach(MultiVoiceMode.allCases) { Text($0.label).tag($0) }
+            }
+            Text(state.multiVoiceMode == .speakers
+                 ? "Transcripts and chats (“Alice: …”, “[Bob] …”): each speaker gets their own "
+                   + "voice and the labels aren't read aloud. The first speaker uses your main "
+                   + "voice, the second the voice below, others are picked automatically."
+                 : "Quoted dialogue (“…”) is read in the second voice; narration stays in your "
+                   + "main voice. Text without clear structure is read normally.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if state.multiVoiceMode != .off {
+                Picker("Second voice", selection: secondVoice) {
+                    Text("Automatic").tag("")
+                    ForEach(options, id: \.id) { Text($0.label).tag($0.id) }
+                }
+            }
+        }
+    }
+
+    private var options: [(id: String, label: String)] {
+        switch state.provider {
+        case .appleTTS:
+            return AppleTTSClient.installedVoices()
+                .filter { $0.id != state.appleVoice }
+                .map { ($0.id, "\($0.name) (\($0.language))\($0.premium ? " ✦" : "")") }
+        case .elevenLabs:
+            return state.voices.filter { $0.voiceId != state.voiceId }.map { ($0.voiceId, $0.name) }
+        case .openAI:
+            return OpenAIClient.voices.filter { $0 != state.openAIVoice }.map { ($0, $0.capitalized) }
+        case .kokoro:
+            return state.kokoroVoices.filter { $0 != state.kokoroVoice }.map { ($0, $0) }
+        case .chatterbox:
+            return [("default", "Default voice")]
+                + state.voiceClones.clones.map { ($0.id.uuidString, "\($0.name) (cloned)") }
+        }
+    }
+}
+
+// MARK: - Voice cloning (Chatterbox)
+
+struct VoiceCloneSection: View {
+    @EnvironmentObject var state: AppState
+    @State private var newName = ""
+
+    var body: some View {
+        let store = state.voiceClones
+        Picker("Voice", selection: $state.chatterboxClone) {
+            Text("Default voice").tag("")
+            ForEach(store.clones) { Text("\($0.name) (cloned)").tag($0.id.uuidString) }
+        }
+
+        DisclosureGroup("Voice cloning") {
+            Text("Chatterbox can speak in any voice from a 10–20 second sample of clear "
+                 + "speech. Record yourself or import a clip — it stays on this Mac "
+                 + "(~/.narrateify/voices). Only clone voices you have permission to use.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            ForEach(store.clones) { clone in
+                HStack {
+                    Image(systemName: "person.wave.2")
+                    Text(clone.name)
+                    Text("\(Int(clone.duration)) s").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(role: .destructive) {
+                        if state.chatterboxClone == clone.id.uuidString { state.chatterboxClone = "" }
+                        store.delete(clone)
+                    } label: { Image(systemName: "trash") }
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            HStack {
+                TextField("Name", text: $newName)
+                if store.isRecording {
+                    ProgressView(value: min(store.recordingElapsed / VoiceCloneStore.recordingLength, 1))
+                        .frame(width: 70)
+                    Button("Stop") { store.stopRecording() }
+                } else {
+                    Button {
+                        store.startRecording(name: newName.trimmingCharacters(in: .whitespaces))
+                        newName = ""
+                    } label: { Label("Record", systemImage: "mic.fill") }
+                    Button("Import…") { store.importWithPanel() }
+                }
+            }
+            if !store.message.isEmpty {
+                Text(store.message).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}

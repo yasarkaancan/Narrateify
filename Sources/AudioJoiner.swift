@@ -11,6 +11,28 @@ import AVFoundation
 enum AudioJoiner {
     private enum JoinError: Error { case formatMismatch, empty }
 
+    /// Resample/re-channel a PCM buffer into `format`.
+    private static func convert(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) throws -> AVAudioPCMBuffer {
+        guard let converter = AVAudioConverter(from: buffer.format, to: format) else {
+            throw JoinError.formatMismatch
+        }
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            throw JoinError.formatMismatch
+        }
+        var consumed = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, inputStatus in
+            if consumed { inputStatus.pointee = .endOfStream; return nil }
+            consumed = true
+            inputStatus.pointee = .haveData
+            return buffer
+        }
+        if status == .error { throw error ?? JoinError.formatMismatch }
+        return out
+    }
+
     /// Returns combined bytes for `chunks`. `fileExtension` is the per-chunk
     /// container ("wav" / "mp3"). WAV is PCM-merged; everything else (MP3) is
     /// concatenated. Falls back to concatenation if a PCM merge isn't possible.
@@ -56,12 +78,17 @@ enum AudioJoiner {
                                       commonFormat: fmt.commonFormat,
                                       interleaved: fmt.isInterleaved)
             for f in inputs {
-                guard f.processingFormat == fmt else { throw JoinError.formatMismatch }
                 let frames = AVAudioFrameCount(f.length)
                 guard frames > 0,
-                      let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { continue }
+                      let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: frames) else { continue }
                 try f.read(into: buf)
-                try out.write(from: buf)
+                if f.processingFormat == fmt {
+                    try out.write(from: buf)
+                } else {
+                    // Multi-voice narrations can mix voices with different
+                    // sample rates/channels; resample into the first format.
+                    try out.write(from: try convert(buf, to: fmt))
+                }
             }
         }
         return try Data(contentsOf: outURL)

@@ -168,10 +168,71 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(chatterboxCfgWeight, forKey: "chatterboxCfgWeight") }
     }
 
+    // Selection capture.
+    /// Read selected text via the Accessibility API first (no clipboard use).
+    @Published var preferAXSelection: Bool {
+        didSet { UserDefaults.standard.set(preferAXSelection, forKey: "preferAXSelection") }
+    }
+    /// Put the clipboard back after the ⌘C fallback.
+    @Published var restoreClipboard: Bool {
+        didSet { UserDefaults.standard.set(restoreClipboard, forKey: "restoreClipboard") }
+    }
+    // Long-form listening.
+    /// Reopen recordings where they were left off.
+    @Published var resumePlayback: Bool {
+        didSet { UserDefaults.standard.set(resumePlayback, forKey: "resumePlayback") }
+    }
+    /// Pause while another app starts using the microphone (calls, meetings).
+    @Published var pauseDuringCalls: Bool {
+        didSet {
+            UserDefaults.standard.set(pauseDuringCalls, forKey: "pauseDuringCalls")
+            callMonitor.reconcile()
+        }
+    }
+    /// Length of spoken summaries.
+    @Published var summaryLength: SummaryLength {
+        didSet { UserDefaults.standard.set(summaryLength.rawValue, forKey: "summaryLength") }
+    }
+    /// Speak math, summarize code blocks, and read tables row by row.
+    @Published var speakStructures: Bool {
+        didSet { UserDefaults.standard.set(speakStructures, forKey: "speakStructures") }
+    }
+    // Cost & cache.
+    /// Replay an existing recording for an identical request instead of
+    /// synthesizing (and paying) again.
+    @Published var reuseCachedAudio: Bool {
+        didSet { UserDefaults.standard.set(reuseCachedAudio, forKey: "reuseCachedAudio") }
+    }
+    /// Ask before a cloud narration estimated at or above this many USD (0 = never).
+    @Published var costConfirmThreshold: Double {
+        didSet { UserDefaults.standard.set(costConfirmThreshold, forKey: "costConfirmThreshold") }
+    }
+    /// Pre-synthesize Inbox items while idle on power (free engines only).
+    @Published var inboxPrefetch: Bool {
+        didSet {
+            UserDefaults.standard.set(inboxPrefetch, forKey: "inboxPrefetch")
+            inboxPrefetch ? startInboxPrefetch() : cancelInboxPrefetch()
+        }
+    }
+    // Voices.
+    /// Split narration across voices (quoted dialogue / speaker labels).
+    @Published var multiVoiceMode: MultiVoiceMode {
+        didSet { UserDefaults.standard.set(multiVoiceMode.rawValue, forKey: "multiVoiceMode") }
+    }
+    /// The second voice per engine (provider rawValue → voice id; for
+    /// Chatterbox a voice-clone id, "" = default voice).
+    @Published var secondVoices: [String: String] {
+        didSet { UserDefaults.standard.set(secondVoices, forKey: "secondVoices") }
+    }
+    /// Selected Chatterbox voice clone id ("" = the model's default voice).
+    @Published var chatterboxClone: String {
+        didSet { UserDefaults.standard.set(chatterboxClone, forKey: "chatterboxClone") }
+    }
+
     // MARK: Runtime state
     @Published var status: String = "Ready"
     /// True while audio is being synthesized (drives the overlay's first phase).
-    @Published private(set) var isSynthesizing = false
+    @Published var isSynthesizing = false
     /// True while a short voice preview is being fetched/synthesized.
     @Published private(set) var isPreviewing = false
     /// Whether the Settings window is currently on screen (drives the menu's
@@ -188,12 +249,20 @@ final class AppState: ObservableObject {
     @Published var kokoroVoices: [String] = KokoroClient.defaultVoices
     /// Available Chatterbox languages (defaults built-in; refreshed from server).
     @Published var chatterboxVoices: [String] = ChatterboxClient.defaultVoices
+    /// The History recording that's loaded in the player (nil while streaming
+    /// before it's saved, or for previews). Drives resume positions.
+    @Published var nowPlayingRecordID: UUID?
+    /// Word/sentence/chapter timing for what's playing (live while streaming).
+    @Published var currentTimeline: NarrationTimeline?
     let audio = AudioController()
     let history = NarrationHistory()
     let kokoro = KokoroServer()
     let chatterbox = ChatterboxServer()
     let shortcutStore = ShortcutStore()
     let updateChecker = UpdateChecker()
+    let voiceClones = VoiceCloneStore()
+    let inbox = InboxStore()
+    lazy var callMonitor = CallMonitor(state: self)
 
     private init() {
         let d = UserDefaults.standard
@@ -243,6 +312,18 @@ final class AppState: ObservableObject {
         chatterboxLanguage = d.string(forKey: "chatterboxLanguage") ?? "en"
         chatterboxExaggeration = d.object(forKey: "chatterboxExaggeration") as? Double ?? 0.5
         chatterboxCfgWeight    = d.object(forKey: "chatterboxCfgWeight") as? Double ?? 0.5
+        preferAXSelection = d.object(forKey: "preferAXSelection") as? Bool ?? true
+        restoreClipboard = d.object(forKey: "restoreClipboard") as? Bool ?? true
+        resumePlayback = d.object(forKey: "resumePlayback") as? Bool ?? true
+        pauseDuringCalls = d.object(forKey: "pauseDuringCalls") as? Bool ?? true
+        summaryLength = SummaryLength(rawValue: d.string(forKey: "summaryLength") ?? "") ?? .brief
+        speakStructures = d.object(forKey: "speakStructures") as? Bool ?? true
+        reuseCachedAudio = d.object(forKey: "reuseCachedAudio") as? Bool ?? true
+        costConfirmThreshold = d.object(forKey: "costConfirmThreshold") as? Double ?? 0.10
+        inboxPrefetch = d.object(forKey: "inboxPrefetch") as? Bool ?? true
+        multiVoiceMode = MultiVoiceMode(rawValue: d.string(forKey: "multiVoiceMode") ?? "") ?? .off
+        secondVoices = d.dictionary(forKey: "secondVoices") as? [String: String] ?? [:]
+        chatterboxClone = d.string(forKey: "chatterboxClone") ?? ""
 
         // Re-publish AppState when the audio controller's published state changes,
         // so the menu bar icon/status stay in sync — and keep the system
@@ -275,6 +356,26 @@ final class AppState: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // …and voice clones + the read-later inbox.
+        voiceClones.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        inbox.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        // Save the resume position whenever playback pauses or stops, and let
+        // the call monitor know when it should be watching.
+        audio.$isPlaying
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] playing in
+                guard let self else { return }
+                if !playing { self.savePlaybackPosition() }
+                self.callMonitor.reconcile()
+            }
+            .store(in: &cancellables)
         // …and the GitHub update checker's result.
         updateChecker.objectWillChange
             .receive(on: RunLoop.main)
@@ -288,17 +389,31 @@ final class AppState: ObservableObject {
         audio.onFinished = { [weak self] in self?.handlePlaybackFinished() }
 
         // Hook the media keys / Control Center transport to playback.
+        // Next/previous track jump between chapters (or sentences).
         NowPlayingController.shared.activate(
             play:   { [weak self] in self?.audio.play() },
             pause:  { [weak self] in self?.audio.pause() },
             toggle: { [weak self] in self?.audio.togglePlayPause() },
             skipBy: { [weak self] s in self?.audio.skip(by: s) },
-            seekTo: { [weak self] t in self?.audio.seek(to: t) }
+            seekTo: { [weak self] t in self?.audio.seek(to: t) },
+            next:     { [weak self] in self?.skipChapter(1) },
+            previous: { [weak self] in self?.skipChapter(-1) }
         )
+
+        // Periodically checkpoint the resume position while playing.
+        let checkpoint = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.audio.isPlaying else { return }
+                self.savePlaybackPosition()
+            }
+        }
+        RunLoop.main.add(checkpoint, forMode: .common)
+
+        if inboxPrefetch { startInboxPrefetch() }
     }
 
     /// Title shown in the system Now Playing panel for the current narration.
-    private func startNowPlaying(_ title: String) {
+    func startNowPlaying(_ title: String) {
         NowPlayingController.shared.setTrack(title: title, duration: audio.duration)
     }
 
@@ -309,8 +424,13 @@ final class AppState: ObservableObject {
                                                    isPlaying: audio.isPlaying,
                                                    duration: audio.duration)
     }
-    private var synthesisTask: Task<Void, Never>?
-    private var streamDirectory: URL?
+    var synthesisTask: Task<Void, Never>?
+    /// Inbox background preparation (see Inbox.swift).
+    var prefetchTimer: Timer?
+    var prefetchTask: Task<Void, Never>?
+    var prefetchToken: UUID?
+    var inboxKeyMemo: [UUID: (fingerprint: String, key: String)] = [:]
+    var streamDirectory: URL?
 
     private func removeStreamFiles() {
         if let dir = streamDirectory { try? FileManager.default.removeItem(at: dir) }
@@ -318,7 +438,7 @@ final class AppState: ObservableObject {
     }
     private var cancellables = Set<AnyCancellable>()
 
-    private var voiceSettings: ElevenLabsClient.VoiceSettings {
+    var voiceSettings: ElevenLabsClient.VoiceSettings {
         .init(stability: stability, similarityBoost: similarityBoost, speed: speed)
     }
 
@@ -329,7 +449,8 @@ final class AppState: ObservableObject {
                          expandAbbreviations: cleanText,
                          simplifyURLs: cleanText,
                          citationMode: citationMode,
-                         pronunciations: pronunciations)
+                         pronunciations: pronunciations,
+                         speakStructures: speakStructures)
     }
 
     // MARK: Triggers
@@ -339,7 +460,8 @@ final class AppState: ObservableObject {
         // The selection grab copies (and restores) the clipboard; keep the
         // clipboard watcher from reacting to that.
         suppressClipboardWatch()
-        TextCapture.selectedText { [weak self] text in
+        TextCapture.selectedText(preferAccessibility: preferAXSelection,
+                                 restoreClipboard: restoreClipboard) { [weak self] text in
             guard let self else { return }
             let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else {
@@ -384,6 +506,11 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        savePlaybackPosition()
+        // Nothing is loaded after a stop, so the recording becomes a
+        // "Continue Listening" candidate again.
+        nowPlayingRecordID = nil
+        currentTimeline = nil
         synthesisTask?.cancel()
         synthesisTask = nil
         isSynthesizing = false
@@ -406,7 +533,7 @@ final class AppState: ObservableObject {
         Task {
             do {
                 let article = try await ArticleExtractor.fetch(url)
-                self.enqueue(article.text, title: article.title)
+                self.enqueue(article.text, title: article.title, headings: article.headings)
             } catch {
                 self.status = error.localizedDescription
             }
@@ -425,17 +552,18 @@ final class AppState: ObservableObject {
     // MARK: Reading queue
 
     /// Narrate text now if idle, otherwise add it to the queue.
-    func enqueue(_ text: String, title: String? = nil) {
+    func enqueue(_ text: String, title: String? = nil, headings: [String] = []) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         // A finished narration stays loaded for replay, but isn't "busy" — only
         // queue behind audio that is still playing or paused mid-way. (Queuing
         // behind finished audio would strand the item: nothing advances it.)
         if isSynthesizing || (audio.hasAudio && !audio.finished) {
-            queue.append(QueueItem(title: title ?? String(trimmed.prefix(50)), text: trimmed))
+            queue.append(QueueItem(title: title ?? String(trimmed.prefix(50)), text: trimmed,
+                                   headings: headings))
             status = "Queued — \(queue.count) waiting"
         } else {
-            narrate(trimmed)
+            narrate(trimmed, options: NarrateOptions(title: title, headings: headings))
         }
     }
 
@@ -485,11 +613,12 @@ final class AppState: ObservableObject {
     private func playNextInQueue() {
         guard !queue.isEmpty else { return }
         let next = queue.removeFirst()
-        narrate(next.text)
+        narrate(next.text, options: NarrateOptions(title: next.title, headings: next.headings))
     }
 
     private func handlePlaybackFinished() {
         removeStreamFiles()
+        if let id = nowPlayingRecordID { history.markFinished(id) }
         if queue.isEmpty {
             NowPlayingController.shared.clear()
         } else {
@@ -510,19 +639,23 @@ final class AppState: ObservableObject {
         var added = 0
         var failed: [String] = []
         for url in panel.urls {
-            if let text = FileTextExtractor.extract(from: url)?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                enqueue(text, title: url.lastPathComponent)
-                added += 1
-            } else {
-                failed.append(url.lastPathComponent)
-            }
+            if narrateDocument(at: url) { added += 1 } else { failed.append(url.lastPathComponent) }
         }
         if added == 0 && !failed.isEmpty {
             status = "Couldn't read text from \(failed.joined(separator: ", "))"
         } else if !failed.isEmpty {
             status = "Skipped \(failed.count) unreadable file(s)"
         }
+    }
+
+    /// Extracts a document's text (and chapters) and narrates / queues it.
+    /// Returns false when no text could be read.
+    @discardableResult
+    func narrateDocument(at url: URL) -> Bool {
+        guard let doc = FileTextExtractor.document(from: url),
+              !doc.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        enqueue(doc.text, title: doc.title, headings: doc.headings)
+        return true
     }
 
     /// Opens the live reader (word-by-word highlighting) for the given text,
@@ -557,7 +690,8 @@ final class AppState: ObservableObject {
             appleVoice: appleVoice,
             chatterboxLanguage: chatterboxLanguage,
             chatterboxExaggeration: chatterboxExaggeration,
-            chatterboxCfgWeight: chatterboxCfgWeight))
+            chatterboxCfgWeight: chatterboxCfgWeight,
+            chatterboxClone: chatterboxClone))
     }
 
     func applyPreset(_ p: VoicePreset) {
@@ -574,6 +708,7 @@ final class AppState: ObservableObject {
         chatterboxLanguage = p.chatterboxLanguage
         chatterboxExaggeration = p.chatterboxExaggeration
         chatterboxCfgWeight = p.chatterboxCfgWeight
+        chatterboxClone = p.chatterboxClone ?? ""
     }
 
     func deletePreset(_ p: VoicePreset) {
@@ -594,7 +729,7 @@ final class AppState: ObservableObject {
     /// watcher ignores the resulting changes.
     private var suppressClipboardUntil = Date.distantPast
 
-    private func suppressClipboardWatch(for seconds: TimeInterval = 1.5) {
+    func suppressClipboardWatch(for seconds: TimeInterval = 1.5) {
         suppressClipboardUntil = Date().addingTimeInterval(seconds)
     }
 
@@ -714,6 +849,7 @@ final class AppState: ObservableObject {
             do {
                 let client = AppleTTSClient(voiceIdentifier: identifier, speed: speed)
                 let data = try await client.synthesize(text: Self.previewSample)
+                self.detachRecord()
                 self.audio.load(data: data)
                 self.status = "Voice preview"
                 self.startNowPlaying("Voice preview")
@@ -740,6 +876,7 @@ final class AppState: ObservableObject {
                                                   modelId: modelId, settings: voiceSettings)
                     data = try await client.synthesize(text: Self.previewSample)
                 }
+                self.detachRecord()
                 self.audio.load(data: data)
                 self.status = "Voice preview"
                 self.startNowPlaying("Voice preview")
@@ -794,6 +931,7 @@ final class AppState: ObservableObject {
                                                   cfgWeight: chatterboxCfgWeight)
                     data = try await client.synthesize(text: sample)
                 }
+                self.detachRecord()
                 self.audio.load(data: data)
                 self.status = "Voice preview"
                 self.startNowPlaying("Voice preview")
@@ -807,18 +945,101 @@ final class AppState: ObservableObject {
     // MARK: History playback
 
     /// Re-play a previously saved narration from history.
-    func play(_ record: NarrationRecord) {
+    /// Resumes from the saved position unless `resume` is false (or resume is
+    /// turned off in Settings).
+    func play(_ record: NarrationRecord, resume: Bool = true) {
+        savePlaybackPosition()
         synthesisTask?.cancel()
         isSynthesizing = false
         audio.stop()
         removeStreamFiles()
-        audio.load(url: history.fileURL(for: record))
+        nowPlayingRecordID = nil
+        audio.load(url: history.fileURL(for: record), autoplay: false)
         guard audio.hasAudio else {
+            currentTimeline = nil
             status = "Couldn't play that recording — its audio file is missing or unreadable."
             return
         }
-        status = "Playing"
-        startNowPlaying(record.preview.isEmpty ? "Narration" : record.preview)
+        nowPlayingRecordID = record.id
+        currentTimeline = history.timeline(for: record)
+        if resume, resumePlayback, let position = record.position, position > 5 {
+            // Back up a moment so the listener regains context.
+            audio.seek(to: max(0, position - 2))
+            status = "Resumed at \(formatDuration(position))"
+        } else {
+            status = "Playing"
+        }
+        audio.play()
+        startNowPlaying(record.displayTitle)
+    }
+
+    /// The most recent part-listened recording, picked up where it stopped.
+    func continueListening() {
+        guard let record = history.continueListening else { return }
+        play(record)
+    }
+
+    /// Persist the current position of the loaded History recording.
+    func savePlaybackPosition() {
+        guard let id = nowPlayingRecordID, audio.hasAudio, !audio.finished else { return }
+        history.setPosition(id, audio.currentTime)
+    }
+
+    /// Stop tracking the loaded recording (before playing a preview).
+    func detachRecord() {
+        savePlaybackPosition()
+        nowPlayingRecordID = nil
+        currentTimeline = nil
+    }
+
+    // MARK: Sentence & chapter navigation
+
+    /// Jump by whole sentences (falls back to ±5 s without timing data).
+    func skipSentence(_ delta: Int) {
+        guard audio.hasAudio, delta != 0 else { return }
+        guard let starts = currentTimeline?.sentenceStarts,
+              let target = NarrationTimeline.sentenceSkipTarget(starts: starts, current: audio.currentTime,
+                                                                delta: delta) else {
+            audio.skip(by: Double(delta) * 5)
+            return
+        }
+        audio.seek(to: target)
+    }
+
+    /// Jump by chapters/sections (falls back to sentences when there are none).
+    func skipChapter(_ delta: Int) {
+        guard let chapters = currentTimeline?.chapters, !chapters.isEmpty else {
+            skipSentence(delta)
+            return
+        }
+        guard let target = NarrationTimeline.sentenceSkipTarget(starts: chapters.map(\.start),
+                                                                current: audio.currentTime,
+                                                                delta: delta) else { return }
+        audio.seek(to: target)
+    }
+
+    func jump(to chapter: NarrationChapter) {
+        guard ensureRecordLoaded() else { return }
+        audio.seek(to: chapter.start)
+        if !audio.isPlaying { audio.play() }
+    }
+
+    /// Seek to the word at a transcript location (click-to-seek).
+    func seek(toTextLocation location: Int) {
+        guard let tl = currentTimeline, let i = tl.wordIndex(atLocation: location),
+              ensureRecordLoaded() else { return }
+        audio.seek(to: tl.wordStarts[i])
+        if !audio.isPlaying { audio.play() }
+    }
+
+    /// A streamed narration unloads when it finishes; reload its saved
+    /// recording so the transcript and chapter list can still seek into it.
+    private func ensureRecordLoaded() -> Bool {
+        if audio.hasAudio { return true }
+        guard let id = nowPlayingRecordID, let record = history.record(id: id) else { return false }
+        audio.load(url: history.fileURL(for: record), autoplay: false)
+        if audio.hasAudio { startNowPlaying(record.displayTitle) }
+        return audio.hasAudio
     }
 
     func delete(_ record: NarrationRecord) {
@@ -861,137 +1082,54 @@ final class AppState: ObservableObject {
     /// Terminate any running local servers — called on app quit so we never
     /// leave orphaned Python processes behind.
     func shutdownServers() {
+        savePlaybackPosition()
         kokoro.stop()
         chatterbox.stop()
     }
 
     // MARK: Pipeline
 
-    /// Synthesize one chunk, retrying once after a short backoff on transient
-    /// network errors (timeouts, dropped connections). Local-server "not running"
-    /// errors and HTTP failures aren't retried — a retry wouldn't help.
-    private func synthesize(_ client: TTSProvider, text: String, retries: Int = 1) async throws -> Data {
-        var attempt = 0
-        while true {
-            try Task.checkCancellation()
-            do {
-                return try await client.synthesize(text: text)
-            } catch {
-                attempt += 1
-                guard attempt <= retries, Self.isTransient(error) else { throw error }
-                let backoff = 0.8 * Double(attempt)
-                try await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
-            }
-        }
-    }
-
-    /// Whether an error is a transient network condition worth retrying.
-    private static func isTransient(_ error: Error) -> Bool {
-        guard let urlError = error as? URLError else { return false }
-        switch urlError.code {
-        case .timedOut, .networkConnectionLost, .notConnectedToInternet,
-             .cannotConnectToHost, .dnsLookupFailed, .cannotFindHost:
-            return true
-        default:
-            return false
-        }
-    }
-
     func narrate(_ text: String) {
-        // Remember the raw text so the clipboard watcher won't repeat it, then
-        // clean it (markdown/URLs/abbreviations + pronunciation rules) before
-        // synthesis. `spoken` is what we actually voice, save, and bill.
+        narrate(text, options: NarrateOptions())
+    }
+
+    /// Clean → (summarize / translate) → synthesize → save → play. Identical
+    /// requests replay their saved recording; expensive cloud requests are
+    /// confirmed first. The heavy lifting lives in `render` (NarrationEngine).
+    func narrate(_ text: String, options: NarrateOptions) {
+        // Remember the raw text so the clipboard watcher won't repeat it.
         lastClipboardText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spoken = textPreprocessor.process(text)
-        let chunks = TextChunker.chunk(spoken)
-        guard !chunks.isEmpty else { return }
-
-        // Optionally match the voice to the language. When translating, the
-        // target language is known up front; otherwise detect it from the text
-        // (if the user opted in). These are local overrides for this narration
-        // only — the user's saved selection is left untouched.
-        let autoBase: String?
-        if translateEnabled {
-            autoBase = translateLanguage.rawValue
-        } else {
-            autoBase = autoDetectLanguage ? LanguageDetector.detectBaseCode(spoken) : nil
+        guard var plan = makePlan(text, options: options) else {
+            status = "Nothing to narrate"
+            return
         }
-        let effectiveAppleVoice = appleVoiceMatching(autoBase) ?? appleVoice
-        let effectiveChatterboxLanguage = chatterboxLanguageMatching(autoBase) ?? chatterboxLanguage
+        cancelInboxPrefetch()
 
-        // Resolve the active engine and the metadata we'll record with it.
-        let engine: TTSProviderKind = provider
-        let client: TTSProvider
-        let voiceId: String
-        let voiceName: String
-        let modelId: String
-        let credits: Double
-        let cost: Double
-        let fileExtension: String
+        if replayFromCache(plan, options: options) { return }
+        if let error = readinessError(plan.config.provider) { status = error; return }
 
-        switch engine {
-        case .appleTTS:
-            client = AppleTTSClient(voiceIdentifier: effectiveAppleVoice, speed: speed)
-            voiceId = effectiveAppleVoice
-            voiceName = AppleTTSClient.displayName(for: effectiveAppleVoice)
-            modelId = "apple-tts"
-            credits = 0          // built-in + free
-            cost = 0
-            fileExtension = "wav"
-        case .elevenLabs:
-            client = ElevenLabsClient(apiKey: apiKey, voiceId: self.voiceId,
-                                      modelId: self.modelId, settings: voiceSettings)
-            voiceId = self.voiceId
-            voiceName = voices.first { $0.voiceId == self.voiceId }?.name ?? self.voiceId
-            modelId = self.modelId
-            credits = Pricing.credits(characters: spoken.count, modelId: self.modelId)
-            cost = Pricing.cost(credits: credits, pricePerThousand: pricePerThousand)
-            fileExtension = "mp3"
-        case .openAI:
-            client = OpenAIClient(apiKey: openAIKey, voice: openAIVoice,
-                                  model: openAIModel, speed: speed)
-            voiceId = openAIVoice
-            voiceName = openAIVoice
-            modelId = openAIModel
-            credits = 0          // OpenAI bills per character, not credits
-            cost = Double(spoken.count) / 1000.0
-                 * OpenAIClient.pricePerThousand(model: openAIModel)
-            fileExtension = "mp3"
-        case .kokoro:
-            guard kokoro.status == .running else {
-                status = "Start the Kokoro server in Settings → Models."
-                return
-            }
-            client = KokoroClient(baseURL: kokoro.baseURL, voice: kokoroVoice, speed: speed)
-            voiceId = kokoroVoice
-            voiceName = kokoroVoice
-            modelId = "kokoro"
-            credits = 0          // local + free
-            cost = 0
-            fileExtension = "wav"
-        case .chatterbox:
-            guard chatterbox.status == .running else {
-                status = "Start the Chatterbox server in Settings → Models."
-                return
-            }
-            client = ChatterboxClient(baseURL: chatterbox.baseURL,
-                                      language: effectiveChatterboxLanguage,
-                                      exaggeration: chatterboxExaggeration,
-                                      cfgWeight: chatterboxCfgWeight)
-            voiceId = effectiveChatterboxLanguage
-            voiceName = ChatterboxClient.languageName(effectiveChatterboxLanguage)
-            modelId = "chatterbox-multilingual"
-            credits = 0          // local + free
-            cost = 0
-            fileExtension = "wav"
+        switch confirmCost(plan) {
+        case .proceed:
+            break
+        case .cancel:
+            status = "Cancelled"
+            return
+        case .switchTo(let kind):
+            guard let alternative = makePlan(text, options: options, provider: kind) else { return }
+            plan = alternative
+            if replayFromCache(plan, options: options) { return }
+            if let error = readinessError(kind) { status = error; return }
         }
 
         // Remember what we actually used, so we can auto-start it next launch.
-        lastUsedProvider = engine
+        lastUsedProvider = plan.config.provider
 
+        savePlaybackPosition()
         synthesisTask?.cancel()
         audio.stop()
         removeStreamFiles()
+        nowPlayingRecordID = nil
+        currentTimeline = nil
         status = "Synthesizing…"
         // Slick floating indicator — visible whether narration was triggered by
         // a global hotkey or from the menu. It morphs into a media player once
@@ -1001,123 +1139,21 @@ final class AppState: ObservableObject {
 
         synthesisTask = Task {
             do {
-                // Optionally translate into the target language before synthesis.
-                // Done here (async) so the UI stays responsive; the text was
-                // already cleaned above, so we translate `spoken`.
-                var spokenText = spoken
-                if self.translateEnabled {
-                    self.status = "Translating…"
-                    let translator = Translator(apiKey: self.openAIKey, target: self.translateLanguage)
-                    spokenText = try await translator.translate(spoken)
-                }
-                try Task.checkCancellation()
-                let workChunks = engine == .kokoro && self.streamPlayback
-                    ? BufferedTextChunker.chunk(spokenText)
-                    : TextChunker.chunk(spokenText)
-                guard !workChunks.isEmpty else {
-                    self.isSynthesizing = false
-                    SynthesisOverlay.shared.hide()
-                    return
-                }
-
-                // Char-billed engines should bill the text actually sent, which
-                // translation can change in length; recompute their estimate.
-                var billedCredits = credits
-                var billedCost = cost
-                if self.translateEnabled {
-                    switch engine {
-                    case .elevenLabs:
-                        billedCredits = Pricing.credits(characters: spokenText.count, modelId: modelId)
-                        billedCost = Pricing.cost(credits: billedCredits,
-                                                  pricePerThousand: self.pricePerThousand)
-                    case .openAI where modelId != "gpt-4o-mini-tts":
-                        billedCost = Double(spokenText.count) / 1000.0
-                            * OpenAIClient.pricePerThousand(model: modelId)
-                    default:
-                        break
-                    }
-                }
-
-                // Stream only when it helps: opted in and more than one chunk.
-                let streaming = self.streamPlayback && workChunks.count > 1
-                let title = String(spokenText.prefix(80))
-
-                // Collect each chunk's bytes so we can join them into one valid
-                // file. WAV chunks can't be naively concatenated (each carries its
-                // own header), so `AudioJoiner` PCM-merges them.
-                var parts: [Data] = []
-
-                if streaming {
-                    // Buffer local speech before starting, then enqueue the rest
-                    // as it is generated while collecting the history file.
-                    let dir = self.streamingTempDir()
-                    self.streamDirectory = dir
-                    self.audio.beginStreaming(minimumBuffer: engine == .kokoro ? 18 : 0)
-                    self.isSynthesizing = false
-                    self.status = "Streaming…"
-                    self.startNowPlaying(title.isEmpty ? "Narration" : title)
-                    for (i, chunk) in workChunks.enumerated() {
-                        let data = try await self.synthesize(client, text: chunk)
-                        try Task.checkCancellation()
-                        parts.append(data)
-                        let url = dir.appendingPathComponent("chunk-\(i).\(fileExtension)")
-                        try data.write(to: url)
-                        self.audio.enqueueStreaming(url: url)
-                    }
-                    self.status = "Playing"
-                } else {
-                    // Synthesize every chunk so the player can scrub/seek across
-                    // the whole narration once joined.
-                    for chunk in workChunks {
-                        let data = try await self.synthesize(client, text: chunk)
-                        try Task.checkCancellation()
-                        parts.append(data)
-                    }
-                }
-
-                let combined = AudioJoiner.join(parts, fileExtension: fileExtension)
-
-                // gpt-4o-mini-tts bills by audio (not characters), so estimate it
-                // from the finished duration now that we have it. Character-billed
-                // models (ElevenLabs, tts-1*) keep their pre-synthesis estimate.
-                var finalCost = billedCost
-                if engine == .openAI, modelId == "gpt-4o-mini-tts" {
-                    let minutes = ((try? AVAudioPlayer(data: combined))?.duration ?? 0) / 60.0
-                    finalCost = minutes * OpenAIClient.pricePerMinute
-                }
-
-                // Optionally shrink uncompressed WAV output to AAC m4a for storage.
-                var audioData = combined
-                var storedExtension = fileExtension
-                if self.compressAudio, fileExtension == "wav",
-                   let compressed = await AudioCompressor.aacM4A(from: combined) {
-                    audioData = compressed
-                    storedExtension = "m4a"
-                }
-
-                try Task.checkCancellation()
-                let record = try self.history.save(audio: audioData,
-                                                   text: spokenText,
-                                                   engine: engine.engineName,
-                                                   voiceId: voiceId,
-                                                   voiceName: voiceName,
-                                                   modelId: modelId,
-                                                   credits: billedCredits,
-                                                   estimatedCost: finalCost,
-                                                   fileExtension: storedExtension)
-                self.history.prune(maxItems: self.historyLimit)
-                if !streaming {
+                let (record, streamed) = try await self.render(plan, live: true)
+                self.nowPlayingRecordID = record.id
+                self.currentTimeline = self.history.timeline(for: record)
+                if !streamed {
                     self.isSynthesizing = false
                     self.audio.load(url: self.history.fileURL(for: record))
                     self.status = "Playing"
-                    self.startNowPlaying(record.preview.isEmpty ? "Narration" : record.preview)
+                    self.startNowPlaying(record.displayTitle)
                 }
                 // Keep the overlay as a floating player, or dismiss it.
                 if !(self.overlayEnabled && self.keepPlayerVisible) {
                     SynthesisOverlay.shared.hide()
                 }
                 // Sealing may synchronously advance the reading queue. Do this last.
-                if streaming { self.audio.sealStreaming() }
+                if streamed { self.audio.sealStreaming() }
             } catch {
                 guard !Task.isCancelled else { return }
                 self.audio.stop()
@@ -1129,32 +1165,72 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Best installed Apple voice for the detected language `base` ("de"), or nil
-    /// to keep the current selection (already matching, unsupported, or no auto).
-    private func appleVoiceMatching(_ base: String?) -> String? {
-        guard let base else { return nil }
-        let voices = AppleTTSClient.installedVoices()
-        // Keep the current voice if it already speaks the language.
-        if let current = voices.first(where: { $0.id == appleVoice }),
-           current.language.lowercased().hasPrefix(base.lowercased()) {
-            return appleVoice
+    /// Plays a saved recording of an identical request, if allowed and present.
+    private func replayFromCache(_ plan: NarrationPlan, options: NarrateOptions) -> Bool {
+        guard reuseCachedAudio, !options.bypassCache,
+              let hit = history.record(forCacheKey: plan.cacheKey) else { return false }
+        play(hit, resume: false)
+        if audio.hasAudio {
+            status = "Replaying saved narration — no new synthesis"
+            if overlayEnabled && keepPlayerVisible { SynthesisOverlay.shared.show() }
+            return true
         }
-        let matches = voices.filter { $0.language.lowercased().hasPrefix(base.lowercased()) }
-        return (matches.first { $0.premium } ?? matches.first)?.id
+        return false
     }
 
-    /// Chatterbox language code for the detected `base`, or nil to keep current.
-    private func chatterboxLanguageMatching(_ base: String?) -> String? {
-        guard let base else { return nil }
-        return ChatterboxClient.defaultVoices.contains(base) ? base : nil
+    /// Narrate a spoken summary of `text` (uses the OpenAI key).
+    func summarizeAndNarrate(_ text: String, title: String? = nil) {
+        guard !openAIKey.isEmpty else {
+            status = "Add your OpenAI API key in Settings → Models to summarize."
+            return
+        }
+        narrate(text, options: NarrateOptions(title: title.map { "Summary: \($0)" } ?? "Summary",
+                                              summarize: summaryLength))
     }
 
-    /// Scratch directory for streamed chunk files.
-    private func streamingTempDir() -> URL {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Narrateify-Stream", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+    func summarizeSelection() {
+        status = "Reading selection…"
+        suppressClipboardWatch()
+        TextCapture.selectedText(preferAccessibility: preferAXSelection,
+                                 restoreClipboard: restoreClipboard) { [weak self] text in
+            guard let self else { return }
+            let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else { self.status = "No text selected"; return }
+            self.summarizeAndNarrate(trimmed)
+        }
+    }
+
+    func summarizeClipboard() {
+        let text = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else { status = "Clipboard has no text"; return }
+        if let url = Self.bareURL(in: text) {
+            status = "Fetching \(url.host ?? "page")…"
+            Task {
+                do {
+                    let article = try await ArticleExtractor.fetch(url)
+                    self.summarizeAndNarrate(article.text, title: article.title)
+                } catch { self.status = error.localizedDescription }
+            }
+        } else {
+            summarizeAndNarrate(text)
+        }
+    }
+
+    /// Reads from the caret (or, from the hotkey, the element under the
+    /// pointer) to the end. From the menu the pointer is over our own panel,
+    /// so only the caret of the previously active app is used.
+    func readFromHere(usePointer: Bool = true) {
+        guard AXIsProcessTrusted() else {
+            status = "Grant Accessibility access in System Settings"
+            return
+        }
+        status = "Finding text…"
+        guard let text = AXText.textFromHere(usePointer: usePointer) else {
+            status = usePointer ? "No readable text at the cursor or pointer"
+                                : "Click into some text first (or use ⌃⌥F over any text)"
+            return
+        }
+        narrate(text, options: NarrateOptions(title: "From \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "here")"))
     }
 }

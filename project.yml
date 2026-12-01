@@ -39,17 +39,39 @@ targets:
             NSSendTypes:
               - NSStringPboardType
               - public.utf8-plain-text
+          - NSMenuItem:
+              default: "Add to Narrateify Inbox"
+            NSMessage: addToInbox
+            NSPortName: Narrateify
+            NSSendTypes:
+              - NSStringPboardType
+              - public.utf8-plain-text
+          - NSMenuItem:
+              default: "Summarize with Narrateify"
+            NSMessage: summarizeSelection
+            NSPortName: Narrateify
+            NSSendTypes:
+              - NSStringPboardType
+              - public.utf8-plain-text
+        CFBundleURLTypes:
+          - CFBundleURLName: com.narrateify.Narrateify
+            CFBundleURLSchemes:
+              - narrateify
+        NSMicrophoneUsageDescription: "Narrateify records a short sample of your voice when you create a voice clone for the local Chatterbox engine. Audio stays on your Mac."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.narrateify.Narrateify
         PRODUCT_NAME: Narrateify
-        MARKETING_VERSION: "1.1.3"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "6"
         INFOPLIST_FILE: Info.plist
         # Keep Hardened Runtime; App Sandbox is intentionally omitted (no
         # entitlements file -> unsandboxed, required for cross-app keystrokes
         # and launching /usr/sbin/screencapture).
         ENABLE_HARDENED_RUNTIME: true
+        # Hardened Runtime needs an explicit entitlement for microphone input
+        # (voice-clone recording). Still no App Sandbox.
+        CODE_SIGN_ENTITLEMENTS: Narrateify.entitlements
         SWIFT_VERSION: "5.0"
         # Allow ad-hoc local builds without a development team.
         CODE_SIGN_STYLE: Manual

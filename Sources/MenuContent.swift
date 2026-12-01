@@ -20,6 +20,11 @@ struct MenuContent: View {
                 PlayerControls().environmentObject(state)
             }
 
+            if let record = state.history.continueListening, record.id != state.nowPlayingRecordID {
+                Divider().padding(.vertical, 2)
+                ContinueListeningRow(record: record).environmentObject(state)
+            }
+
             Divider().padding(.vertical, 2)
 
             Button { state.narrateSelection() } label: {
@@ -42,6 +47,22 @@ struct MenuContent: View {
             }
             .keyboardShortcut("n", modifiers: [.control, .option])
 
+            Button {
+                // Let the menu close and focus return to the previous app.
+                NSApp.keyWindow?.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    state.readFromHere(usePointer: false)
+                }
+            } label: {
+                Label("Read From Cursor", systemImage: "text.insert")
+            }
+            .help("Reads from the text cursor to the end. Use ⌃⌥F to read from the text under the mouse pointer.")
+
+            Button { state.summarizeClipboard() } label: {
+                Label("Summarize Clipboard", systemImage: "text.badge.star")
+            }
+            .help("Speaks a short summary of the copied text or link (uses your OpenAI key)")
+
             Button { state.readClipboardHighlighted() } label: {
                 Label("Read Clipboard (Highlighted)", systemImage: "text.line.first.and.arrowtriangle.forward")
             }
@@ -52,6 +73,10 @@ struct MenuContent: View {
 
             if !state.queue.isEmpty {
                 QueueSection().environmentObject(state)
+            }
+
+            if !state.inbox.items.isEmpty {
+                InboxSection().environmentObject(state)
             }
 
             SleepTimerMenu().environmentObject(state)
@@ -89,7 +114,7 @@ struct MenuContent: View {
         }
         .buttonStyle(MenuRowButtonStyle())
         .padding(12)
-        .frame(width: 250)
+        .frame(width: 270)
     }
 }
 
@@ -226,7 +251,11 @@ struct PlayerControls: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 22) {
+            HStack(spacing: 13) {
+                Button { state.skipSentence(-1) } label: {
+                    Image(systemName: "backward.end.alt")
+                }
+                .help("Previous sentence (⌃⌥[)")
                 Button { state.audio.skip(by: -5) } label: {
                     Image(systemName: "gobackward.5")
                 }
@@ -237,7 +266,19 @@ struct PlayerControls: View {
                 Button { state.audio.skip(by: 5) } label: {
                     Image(systemName: "goforward.5")
                 }
+                Button { state.skipSentence(1) } label: {
+                    Image(systemName: "forward.end.alt")
+                }
+                .help("Next sentence (⌃⌥])")
                 Spacer()
+                if let chapters = state.currentTimeline?.chapters, !chapters.isEmpty {
+                    ChaptersMenu(chapters: chapters).environmentObject(state)
+                }
+                Button { TranscriptWindow.shared.show() } label: {
+                    Image(systemName: "text.quote")
+                }
+                .help("Follow along in the transcript")
+                .disabled(state.currentTimeline == nil)
                 SpeedMenu().environmentObject(state)
             }
             .imageScale(.large)
@@ -274,5 +315,123 @@ struct SpeedMenu: View {
     private func format(_ r: Float) -> String {
         // %g trims trailing zeros without rounding (1.25 → "1.25", not "1.2").
         String(format: "%g×", r)
+    }
+}
+
+
+/// "Continue: <title> — 12:34 left" — resumes the last part-listened recording.
+struct ContinueListeningRow: View {
+    @EnvironmentObject var state: AppState
+    let record: NarrationRecord
+
+    var body: some View {
+        Button { state.continueListening() } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("Continue Listening", systemImage: "play.circle")
+                Text(record.displayTitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let progress = record.progress {
+                    ProgressView(value: progress)
+                        .controlSize(.mini)
+                    Text("\(formatDuration(record.duration - (record.position ?? 0))) left")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+}
+
+/// Jump to a chapter/section of the current narration.
+struct ChaptersMenu: View {
+    @EnvironmentObject var state: AppState
+    let chapters: [NarrationChapter]
+
+    var body: some View {
+        let current = state.currentTimeline?.chapterIndex(at: state.audio.currentTime)
+        Menu {
+            Button("Previous Section") { state.skipChapter(-1) }
+            Button("Next Section") { state.skipChapter(1) }
+            Divider()
+            ForEach(Array(chapters.enumerated()), id: \.element.id) { i, chapter in
+                Button {
+                    state.jump(to: chapter)
+                } label: {
+                    if i == current {
+                        Label("\(formatDuration(chapter.start))  \(chapter.title)",
+                              systemImage: "speaker.wave.2.fill")
+                    } else {
+                        Text("\(formatDuration(chapter.start))  \(chapter.title)")
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "list.bullet.indent")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Sections")
+    }
+}
+
+/// Saved-for-later items: play one, play all, or remove.
+struct InboxSection: View {
+    @EnvironmentObject var state: AppState
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+                    Label("Inbox: \(state.inbox.items.count)", systemImage: expanded ? "tray.full.fill" : "tray.full")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                Spacer()
+                Button("Play All") { state.playAllInbox() }
+                    .buttonStyle(.borderless).font(.caption)
+            }
+            if expanded {
+                ForEach(state.inbox.items) { item in
+                    HStack(spacing: 6) {
+                        statusIcon(item)
+                        Text(item.title)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help(item.error ?? item.sourceURL?.absoluteString ?? item.title)
+                        Spacer(minLength: 4)
+                        Button { state.playInboxItem(item) } label: {
+                            Image(systemName: "play.fill")
+                        }
+                        Button { state.inbox.remove(item.id) } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ item: InboxItem) -> some View {
+        if state.inbox.preparingID == item.id {
+            ProgressView().controlSize(.mini).frame(width: 12)
+        } else if item.error != nil {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).frame(width: 12)
+        } else if state.isPrepared(item) {
+            Image(systemName: "bolt.fill").foregroundStyle(.green).frame(width: 12)
+                .help("Ready — plays instantly")
+        } else {
+            Image(systemName: "circle.dotted").frame(width: 12)
+        }
     }
 }
