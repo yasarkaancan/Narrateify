@@ -4,13 +4,19 @@ struct SettingsView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        TabView {
+        TabView(selection: $state.settingsTab) {
             ModelsView()
                 .tabItem { Label("Models", systemImage: "waveform") }
+                .tag("models")
             GeneralView()
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag("general")
+            MenuLayoutEditor()
+                .tabItem { Label("Menu", systemImage: "menubar.rectangle") }
+                .tag("menu")
             HistoryView()
                 .tabItem { Label("History", systemImage: "clock") }
+                .tag("history")
         }
         .frame(width: 540, height: 540)
         .onAppear {
@@ -54,21 +60,6 @@ struct ModelsView: View {
                 appleSection
             case .elevenLabs:
                 elevenLabsSection
-                Section("Billing estimate") {
-                    HStack {
-                        Text("Price per 1,000 credits")
-                        Spacer()
-                        Text("$")
-                        TextField("", value: $state.pricePerThousand, format: .number)
-                            .frame(width: 70)
-                            .multilineTextAlignment(.trailing)
-                    }
-                    Text("Used to estimate the cost shown in History. ElevenLabs bills "
-                         + "per credit (1 per character; Flash/Turbo at 0.5). Set this to "
-                         + "your plan's effective rate.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             case .openAI:
                 openAISection
             case .kokoro:
@@ -210,15 +201,7 @@ struct ModelsView: View {
                 ForEach(openAIModels, id: \.id) { Text($0.label).tag($0.id) }
             }
 
-            HStack {
-                Text("Estimated cost")
-                Spacer()
-                Text(String(format: "$%.3f / 1,000 characters",
-                            OpenAIClient.pricePerThousand(model: state.openAIModel)))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Text("Approximate — shown in History. Get a key from platform.openai.com.")
+            Text("Get a key from platform.openai.com.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -459,6 +442,18 @@ struct GeneralView: View {
 
     var body: some View {
         Form {
+            Section("Quick Guide") {
+                Toggle("Show the Quick Guide", isOn: $state.guideEnabled)
+                Text("A short tour of Narrateify's features. When on, it appears in the menu "
+                     + "and opens after setup and after updates that add new features. Turn it "
+                     + "off to remove it completely.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if state.guideEnabled {
+                    Button("Open Quick Guide") { GuideWindow.shared.show() }
+                }
+            }
+
             Section("Startup") {
                 Toggle("Launch Narrateify at login", isOn: $state.launchAtLogin)
                 Toggle("Auto-start last-used local model on launch",
@@ -573,24 +568,25 @@ struct GeneralView: View {
                 PronunciationEditor()
             }
 
-            Section("Cost & reuse") {
+            Section("Cloud requests & reuse") {
                 Toggle("Replay identical narrations instead of re-synthesizing",
                        isOn: $state.reuseCachedAudio)
                 Text("Narrating the same text with the same voice plays the saved "
                      + "recording — instant and free.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("Confirm cloud narrations costing", selection: $state.costConfirmThreshold) {
-                    Text("Never ask").tag(0.0)
-                    Text("$0.05 or more").tag(0.05)
-                    Text("$0.10 or more").tag(0.10)
-                    Text("$0.25 or more").tag(0.25)
-                    Text("$0.50 or more").tag(0.50)
-                    Text("$1.00 or more").tag(1.0)
+                Picker("Ask before sending", selection: $state.confirmCloudCharacters) {
+                    Text("Never ask").tag(0)
+                    Text("\(5_000.formatted())+ characters").tag(5_000)
+                    Text("\(10_000.formatted())+ characters").tag(10_000)
+                    Text("\(25_000.formatted())+ characters").tag(25_000)
+                    Text("\(50_000.formatted())+ characters").tag(50_000)
+                    Text("\(100_000.formatted())+ characters").tag(100_000)
                 }
-                Text("Before an expensive ElevenLabs/OpenAI narration (or one that would "
-                     + "exceed your monthly budget), Narrateify shows the estimate and offers "
-                     + "a free voice instead.")
+                Text("Before a large ElevenLabs/OpenAI narration (about 10,000 characters is "
+                     + "a long article) or one that would pass your monthly limit, Narrateify "
+                     + "shows how many characters (and ElevenLabs credits) it will use and "
+                     + "offers a free voice instead.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

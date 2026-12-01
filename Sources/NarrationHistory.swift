@@ -9,7 +9,9 @@ struct NarrationRecord: Codable, Identifiable, Hashable {
     let text: String
     let characterCount: Int
     let credits: Double          // ElevenLabs credits (chars × model multiplier)
-    let estimatedCost: Double    // credits ÷ 1000 × user's price-per-1k
+    /// Legacy dollar estimate from older versions; no longer computed or shown
+    /// (kept so existing history files decode).
+    let estimatedCost: Double
     let duration: TimeInterval
     let fileName: String         // relative to the history directory
     let voiceId: String
@@ -82,18 +84,13 @@ struct NarrationGroup: Codable, Identifiable, Hashable {
     var sortIndex: Int
 }
 
-/// ElevenLabs credit/cost estimation. The API doesn't return a dollar cost
-/// (it depends on your plan), so we estimate from character count and a
-/// user-supplied price per 1,000 credits.
+/// ElevenLabs credit metering: one credit per character, half a credit on
+/// Flash/Turbo models. (No dollar conversion — that depends on the plan.)
 enum Pricing {
     static func credits(characters: Int, modelId: String) -> Double {
         // Flash/Turbo models bill at half a credit per character.
         let discounted = modelId.contains("flash") || modelId.contains("turbo")
         return Double(characters) * (discounted ? 0.5 : 1.0)
-    }
-
-    static func cost(credits: Double, pricePerThousand: Double) -> Double {
-        credits / 1000.0 * pricePerThousand
     }
 }
 
@@ -257,7 +254,7 @@ final class NarrationHistory: ObservableObject {
     }
 
     /// Writes the audio to disk and prepends a record. Returns the new record.
-    /// `credits`/`estimatedCost` are supplied by the caller (0 for local engines).
+    /// `credits` is supplied by the caller (ElevenLabs only; 0 otherwise).
     @discardableResult
     func save(audio: Data,
               text: String,
@@ -266,7 +263,6 @@ final class NarrationHistory: ObservableObject {
               voiceName: String,
               modelId: String,
               credits: Double,
-              estimatedCost: Double,
               fileExtension: String,
               title: String? = nil,
               cacheKey: String? = nil,
@@ -289,7 +285,7 @@ final class NarrationHistory: ObservableObject {
             text: text,
             characterCount: text.count,
             credits: credits,
-            estimatedCost: estimatedCost,
+            estimatedCost: 0,
             duration: duration,
             fileName: fileName,
             voiceId: voiceId,

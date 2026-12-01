@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // prompts). On later launches, just re-assert the Accessibility prompt.
         if UserDefaults.standard.bool(forKey: OnboardingWindow.didOnboardKey) {
             promptForAccessibilityIfNeeded()
+            // After an update, open the Quick Guide on what's new.
+            Task { @MainActor in GuideWindow.showIfNeeded() }
         } else {
             Task { @MainActor in OnboardingWindow.showIfNeeded() }
         }

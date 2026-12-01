@@ -419,6 +419,54 @@ commit.
 
 ---
 
+## Part 1g — Cloud usage instead of price estimates, and the Quick Guide ✅
+
+**Price estimates removed.** The dollar figures could not be made correct:
+ElevenLabs bills credits against plans whose effective price per credit varies
+(subscription vs. overage), OpenAI's `gpt-4o-mini-tts` bills tokens (estimated
+from audio length), and translation/summary calls weren't counted at all. The
+app now reports only exact, metered units:
+- **Cloud usage** (Settings → General): characters sent today, this month and
+  all time, per engine, plus ElevenLabs credits this month (`Usage.swift`).
+- **Monthly limit** in characters, replacing the dollar budget
+  (`monthlyCharacterLimit`).
+- **Large-request prompt** in characters (default 10,000), showing ElevenLabs
+  credits where relevant, with the same free-voice alternatives
+  (`confirmCloudCharacters`, `NarrationEngine.confirmCost`).
+- History rows show credits instead of dollars. `NarrationRecord.estimatedCost`
+  is kept only so old history files still decode. The per-1k price setting,
+  `OpenAIClient` price tables and `CostEstimator` are gone.
+
+**Quick Guide.** A short built-in tour (`GuideModules.swift` holds the data,
+`Guide.swift` the window). It has 8 lessons, each with a one-line summary, at
+most 3 steps, and an optional "Try it" button. It opens after onboarding,
+from the menu (*Quick Guide*), and from Settings → About. **It's modular:** each
+lesson has a `since` version, and after an update the guide opens on lessons
+newer than the version last viewed, marked *New* (the menu row shows *New*
+until then). To teach a feature, append a lesson; `GuideTests` enforce the
+authoring rules (unique ids, 1–3 steps, valid symbol and version). The "Cloud
+usage" and "Make the menu yours" lessons are tagged `1.2.1` (shipped in v1.2.1).
+
+**Guide is optional.** *Settings → General → Quick Guide* turns it off
+completely: no menu item, no opening after setup or updates. The guide window
+has **Skip** and **Turn Off Guide**.
+
+**Customizable menu (Settings → Menu).** The panel below the status line and
+player is built from a saved list of `MenuItemKind`s (`MenuLayout.swift`):
+- Remove items, drag to reorder, add dividers, or reset to the default.
+- Add extras that aren't in the default menu: Read Article from Copied Link,
+  Add Clipboard to Inbox, Play/Pause, Transcript, History…, and an Auto-Narrate
+  Clipboard toggle.
+- Settings… and Quit are locked in, so you can't lock yourself out.
+- Conditional rows (Continue Listening, Queue, Inbox, Quick Guide) hide when
+  empty or off, and stray dividers collapse.
+- The saved layout remembers which items existed, so default items added by a
+  later version appear in customized menus, while items the user removed stay
+  removed.
+- `AppState.openSettings(tab:)` opens a specific Settings tab. It triggers the
+  app menu's Settings item by its action, because ⌘, is localized on some
+  keyboard layouts (⌘ö on Turkish).
+
 ## Part 2 — Recommended next features
 
 > Most of this list has shipped (Parts 1b–1f). Still open: Sparkle silent

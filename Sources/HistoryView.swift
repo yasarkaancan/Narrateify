@@ -421,12 +421,9 @@ struct HistoryRow: View {
             HStack(spacing: 10) {
                 label("clock", formatDuration(record.duration))
                 label("textformat.123", "\(record.characterCount) chars")
-                if record.estimatedCost > 0 {
-                    if record.credits > 0 {
-                        label("creditcard", "\(Int(record.credits)) cr")
-                    }
-                    label("dollarsign.circle", String(format: "$%.4f", record.estimatedCost))
-                } else {
+                if record.credits > 0 {
+                    label("creditcard", "\(Int(record.credits.rounded()).formatted()) credits")
+                } else if !Usage.isCloud(record.engine) {
                     label("gift", "free")
                 }
             }

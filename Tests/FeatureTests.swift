@@ -245,18 +245,33 @@ final class FeatureTests: XCTestCase {
 
     // MARK: Cost & cache
 
-    func testCostEstimates() {
-        XCTAssertEqual(CostEstimator.cost(provider: .elevenLabs, model: "eleven_multilingual_v2",
-                                          characters: 10_000, pricePerThousand: 0.30), 3.0, accuracy: 1e-9)
-        XCTAssertEqual(CostEstimator.cost(provider: .elevenLabs, model: "eleven_flash_v2_5",
-                                          characters: 10_000, pricePerThousand: 0.30), 1.5, accuracy: 1e-9)
-        XCTAssertEqual(CostEstimator.cost(provider: .openAI, model: "tts-1", characters: 2000,
-                                          pricePerThousand: 0), 0.03, accuracy: 1e-9)
-        // gpt-4o-mini-tts: per minute; 900 chars ≈ 1 minute.
-        XCTAssertEqual(CostEstimator.cost(provider: .openAI, model: "gpt-4o-mini-tts", characters: 900,
-                                          pricePerThousand: 0), OpenAIClient.pricePerMinute, accuracy: 1e-9)
-        XCTAssertEqual(CostEstimator.cost(provider: .kokoro, model: "kokoro", characters: 99_999,
-                                          pricePerThousand: 1), 0)
+    func testCloudUsageCountsCharactersAndCredits() {
+        func record(_ engine: String, _ chars: Int, credits: Double = 0, daysAgo: Double = 0) -> NarrationRecord {
+            var r = NarrationRecord(id: UUID(), date: Date().addingTimeInterval(-daysAgo * 86_400),
+                                    text: "", characterCount: chars, credits: credits, estimatedCost: 0,
+                                    duration: 1, fileName: "x", voiceId: "v", voiceName: "V", modelId: "m")
+            r.engine = engine
+            return r
+        }
+        let stats = Usage.compute([
+            record("ElevenLabs", 1_000, credits: 500),
+            record("OpenAI", 2_000),
+            record("Kokoro (local)", 9_999),            // local: not counted
+            record("Apple (built-in)", 9_999),          // local: not counted
+            record("OpenAI", 4_000, daysAgo: 400)       // last year: all-time only
+        ])
+        XCTAssertEqual(stats.todayCharacters, 3_000)
+        XCTAssertEqual(stats.monthCharacters, 3_000)
+        XCTAssertEqual(stats.allTimeCharacters, 7_000)
+        XCTAssertEqual(stats.monthCredits, 500)
+        XCTAssertEqual(stats.byEngine, [.init(engine: "OpenAI", characters: 2_000),
+                                        .init(engine: "ElevenLabs", characters: 1_000)])
+    }
+
+    func testCreditsNote() {
+        XCTAssertEqual(Usage.creditsNote(provider: .elevenLabs, model: "eleven_flash_v2_5", characters: 42_000),
+                       "≈ \(21_000.formatted()) credits")
+        XCTAssertNil(Usage.creditsNote(provider: .openAI, model: "tts-1", characters: 42_000))
     }
 
     func testCacheKeyIsStableAndSensitive() {

@@ -34,9 +34,6 @@ final class AppState: ObservableObject {
     @Published var speed: Double {
         didSet { UserDefaults.standard.set(speed, forKey: "elevenLabsSpeed") }
     }
-    @Published var pricePerThousand: Double {
-        didSet { UserDefaults.standard.set(pricePerThousand, forKey: "pricePerThousandCredits") }
-    }
     /// Master switch for the floating overlay. When off, nothing floats.
     @Published var overlayEnabled: Bool {
         didSet {
@@ -88,9 +85,9 @@ final class AppState: ObservableObject {
     @Published var presets: [VoicePreset] {
         didSet { persistPresets() }
     }
-    /// Optional monthly spend cap (USD) for cloud engines; 0 = no budget.
-    @Published var monthlyBudget: Double {
-        didSet { UserDefaults.standard.set(monthlyBudget, forKey: "monthlyBudget") }
+    /// Optional monthly cap on characters sent to cloud engines; 0 = none.
+    @Published var monthlyCharacterLimit: Int {
+        didSet { UserDefaults.standard.set(monthlyCharacterLimit, forKey: "monthlyCharacterLimit") }
     }
     /// Start playing the first chunk while later chunks still synthesize.
     @Published var streamPlayback: Bool {
@@ -203,9 +200,9 @@ final class AppState: ObservableObject {
     @Published var reuseCachedAudio: Bool {
         didSet { UserDefaults.standard.set(reuseCachedAudio, forKey: "reuseCachedAudio") }
     }
-    /// Ask before a cloud narration estimated at or above this many USD (0 = never).
-    @Published var costConfirmThreshold: Double {
-        didSet { UserDefaults.standard.set(costConfirmThreshold, forKey: "costConfirmThreshold") }
+    /// Ask before sending at least this many characters to a cloud engine (0 = never).
+    @Published var confirmCloudCharacters: Int {
+        didSet { UserDefaults.standard.set(confirmCloudCharacters, forKey: "confirmCloudCharacters") }
     }
     /// Pre-synthesize Inbox items while idle on power (free engines only).
     @Published var inboxPrefetch: Bool {
@@ -228,6 +225,27 @@ final class AppState: ObservableObject {
     @Published var chatterboxClone: String {
         didSet { UserDefaults.standard.set(chatterboxClone, forKey: "chatterboxClone") }
     }
+
+    // Menu & guide.
+    /// The menu-bar panel's items, in order (Settings → Menu).
+    @Published var menuLayout: [MenuItemKind] {
+        didSet {
+            let d = UserDefaults.standard
+            d.set(menuLayout.map(\.rawValue), forKey: "menuLayout")
+            // Remember which items existed, so later versions can add new
+            // default items to a customized menu.
+            d.set(MenuItemKind.allCases.map(\.rawValue), forKey: "menuLayoutKnownItems")
+        }
+    }
+    /// Show the Quick Guide (menu item, after onboarding, after updates).
+    @Published var guideEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(guideEnabled, forKey: "guideEnabled")
+            if !guideEnabled { GuideWindow.shared.close() }
+        }
+    }
+    /// The selected Settings tab (so actions can open a specific tab).
+    @Published var settingsTab = "models"
 
     // MARK: Runtime state
     @Published var status: String = "Ready"
@@ -278,7 +296,6 @@ final class AppState: ObservableObject {
         stability       = d.object(forKey: "elevenLabsStability") as? Double ?? 0.5
         similarityBoost = d.object(forKey: "elevenLabsSimilarity") as? Double ?? 0.75
         speed           = d.object(forKey: "elevenLabsSpeed") as? Double ?? 1.0
-        pricePerThousand = d.object(forKey: "pricePerThousandCredits") as? Double ?? 0.30
         overlayEnabled    = d.object(forKey: "overlayEnabled") as? Bool ?? true
         keepPlayerVisible = d.object(forKey: "keepPlayerVisible") as? Bool ?? true
         autoStartLocalServer = d.object(forKey: "autoStartLocalServer") as? Bool ?? true
@@ -296,7 +313,7 @@ final class AppState: ObservableObject {
         clipboardWatch = d.object(forKey: "clipboardWatch") as? Bool ?? false
         presets = (d.data(forKey: "voicePresets"))
             .flatMap { try? JSONDecoder().decode([VoicePreset].self, from: $0) } ?? []
-        monthlyBudget = d.object(forKey: "monthlyBudget") as? Double ?? 0
+        monthlyCharacterLimit = d.object(forKey: "monthlyCharacterLimit") as? Int ?? 0
         streamPlayback = d.object(forKey: "streamPlayback") as? Bool ?? false
         cleanText = d.object(forKey: "cleanText") as? Bool ?? true
         pronunciations = (d.data(forKey: "pronunciations"))
@@ -319,11 +336,14 @@ final class AppState: ObservableObject {
         summaryLength = SummaryLength(rawValue: d.string(forKey: "summaryLength") ?? "") ?? .brief
         speakStructures = d.object(forKey: "speakStructures") as? Bool ?? true
         reuseCachedAudio = d.object(forKey: "reuseCachedAudio") as? Bool ?? true
-        costConfirmThreshold = d.object(forKey: "costConfirmThreshold") as? Double ?? 0.10
+        confirmCloudCharacters = d.object(forKey: "confirmCloudCharacters") as? Int ?? 10_000
         inboxPrefetch = d.object(forKey: "inboxPrefetch") as? Bool ?? true
         multiVoiceMode = MultiVoiceMode(rawValue: d.string(forKey: "multiVoiceMode") ?? "") ?? .off
         secondVoices = d.dictionary(forKey: "secondVoices") as? [String: String] ?? [:]
         chatterboxClone = d.string(forKey: "chatterboxClone") ?? ""
+        menuLayout = MenuLayout.sanitize(saved: d.stringArray(forKey: "menuLayout"),
+                                         known: d.stringArray(forKey: "menuLayoutKnownItems"))
+        guideEnabled = d.object(forKey: "guideEnabled") as? Bool ?? true
 
         // Re-publish AppState when the audio controller's published state changes,
         // so the menu bar icon/status stay in sync — and keep the system
@@ -520,6 +540,28 @@ final class AppState: ObservableObject {
         queue.removeAll()
         status = "Stopped"
         NowPlayingController.shared.clear()
+    }
+
+    /// Opens the Settings window on a tab ("models", "general", "menu",
+    /// "history"). SwiftUI's Settings scene has no public open-from-code API
+    /// outside views, so this triggers the app menu's own "Settings…" item.
+    func openSettings(tab: String? = nil) {
+        if let tab { settingsTab = tab }
+        NSApp.activate(ignoringOtherApps: true)
+        if let item = Self.settingsMenuItem(), let action = item.action {
+            NSApp.sendAction(action, to: item.target, from: item)
+        } else {
+            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        }
+    }
+
+    /// The "Settings…" item SwiftUI puts in the app menu. Matched by its
+    /// action rather than ⌘, — keyboard layouts localize that key equivalent
+    /// (e.g. ⌘ö on a Turkish layout) — and the title is localized too.
+    static func settingsMenuItem() -> NSMenuItem? {
+        let appMenu = NSApp.mainMenu?.items.first?.submenu?.items ?? []
+        if let item = appMenu.first(where: { $0.action == Selector(("menuAction:")) }) { return item }
+        return appMenu.first { $0.keyEquivalent == "," && $0.keyEquivalentModifierMask == .command }
     }
 
     /// Opens the Quick Narrate window (type/paste text → narrate).

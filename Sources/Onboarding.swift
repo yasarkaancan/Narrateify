@@ -28,6 +28,8 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             rootView: OnboardingView(onFinish: { [weak self] in
                 UserDefaults.standard.set(true, forKey: Self.didOnboardKey)
                 self?.close()
+                // Continue with the short feature tour (unless turned off).
+                if AppState.shared.guideEnabled { GuideWindow.shared.show() }
             })
         )
         let w = NSWindow(contentViewController: hosting)

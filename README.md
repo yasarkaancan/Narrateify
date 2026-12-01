@@ -68,8 +68,16 @@ running entirely **locally and free** on your Mac.
 - **Shortcuts & automation** — Shortcuts actions (Narrate Text / Web Page /
   Document, Add to Inbox, Make Narration Audio File, Continue Listening, …) and
   `narrateify://` links (see *Settings → General → Automation*).
-- **Cost control** — identical requests replay the saved recording for free,
-  and expensive cloud narrations ask first, offering a free voice instead.
+- **Cloud usage control** — identical requests replay the saved recording for
+  free, and large cloud requests ask first (showing characters and ElevenLabs
+  credits), offering a free voice instead.
+- **Quick Guide** — a short, built-in tour of the features (menu → *Quick
+  Guide*). After an update it opens on what's new. Skip it any time, or turn it
+  off entirely in *Settings → General → Quick Guide*.
+- **Customizable menu** — in *Settings → Menu*, remove what you don't use,
+  reorder items, add dividers, and add extra actions (Read Article from Copied
+  Link, Add Clipboard to Inbox, Play/Pause, Transcript, History, Auto-Narrate
+  Clipboard toggle).
 - **Pauses during calls** — narration pauses when another app starts using
   the microphone and resumes afterwards.
 - **Streaming playback** *(optional)* — starts playing the first part while the
@@ -91,8 +99,9 @@ running entirely **locally and free** on your Mac.
 - **History** with grouping, color-coding, sort, **search**, and filter — replay,
   **share** (AirDrop/Messages/Mail/Files, with friendly filenames), or reveal any
   past narration.
-- **Usage & cost dashboard** — today/month/all-time spend per engine, with an
-  optional monthly budget warning.
+- **Cloud usage dashboard** — characters (and ElevenLabs credits) sent today,
+  this month and all time, per engine, with an optional monthly limit. No
+  dollar estimates: providers bill by plan, so only exact units are shown.
 - **First-run onboarding** that walks through permissions and the hotkeys.
 - **Local-model management** — install/uninstall from the UI, see exact disk
   usage and a performance profile, and auto-start your last-used local server
@@ -173,14 +182,13 @@ voices appear in the picker. This is the quickest way to start narrating.
 
 Enter your **API key** and **Voice ID** (or load voices from the API and pick
 one), then choose a model: `eleven_multilingual_v2` (quality),
-`eleven_flash_v2_5` (speed), or `eleven_v3` (expressive). A per-1,000-credit
-price field drives the cost estimate shown in History.
+`eleven_flash_v2_5` (speed), or `eleven_v3` (expressive). History shows the
+credits each narration used (1 per character; Flash/Turbo 0.5).
 
 ### OpenAI (cloud)
 
 Paste your **OpenAI API key**, choose a **voice** (alloy, nova, shimmer, …) and
-a **model** (`gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`). A rough per-1,000-character
-cost is shown.
+a **model** (`gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`).
 
 ### Kokoro — local, free, offline
 
@@ -246,7 +254,7 @@ In **Settings → General → Startup** you can **Launch at login** and
 | `Shortcuts.swift` | Editable shortcut bindings + the recorder UI |
 | `TextCapture.swift` | Reads the selection (Accessibility first, then `⌘C` with clipboard restore) |
 | `AXText.swift` | Accessibility text reading: selection, "read from here" |
-| `NarrationEngine.swift` | Voice config, cache key, cost check, and the render pipeline |
+| `NarrationEngine.swift` | Voice config, cache key, large-request check, and the render pipeline |
 | `Timeline.swift` | Word/sentence/chapter timing, heading detection |
 | `TranscriptWindow.swift` | Follow-along transcript with click-to-seek |
 | `AudiobookExporter.swift` / `MP4Chapters.swift` | Chaptered .m4b export (chapter atoms) |
@@ -265,7 +273,9 @@ In **Settings → General → Startup** you can **Launch at login** and
 | `LiveReader.swift` | Word-highlighting reader (live Apple speech) |
 | `NowPlaying.swift` | Now Playing / media-key integration |
 | `Presets.swift` | Saved voice presets + their Settings section |
-| `Usage.swift` | Spend aggregation + the usage dashboard |
+| `Usage.swift` | Cloud usage (characters/credits) + the usage dashboard |
+| `GuideModules.swift` / `Guide.swift` | Quick Guide lessons (data) and the guide window |
+| `MenuLayout.swift` | Menu item catalog, saved layout, and the Settings → Menu editor |
 | `Onboarding.swift` | First-run permissions/hotkeys wizard |
 | `VoiceListPicker.swift` | Selectable voice list with per-row preview |
 | `ElevenLabsClient.swift` | ElevenLabs TTS client + long-text chunking |
@@ -292,6 +302,12 @@ Issues and pull requests are welcome. Because the Xcode project is generated:
 2. Keep new source files in `Sources/` — they're picked up automatically.
 3. Build before submitting: `xcodebuild -project Narrateify.xcodeproj -scheme Narrateify build`.
 4. Run the tests: `xcodebuild -project Narrateify.xcodeproj -scheme Narrateify test`
+5. Shipping a user-facing feature? Teach it in the **Quick Guide**: append a
+   lesson to `Sources/GuideModules.swift` with `since:` set to the release
+   version (1–3 short steps, optional "Try it" action). Users who update see it
+   marked *New*. If it belongs in the menu bar panel, add a `MenuItemKind` in
+   `Sources/MenuLayout.swift` (and to `defaultLayout` to show it by default —
+   customized menus pick up new default items automatically).
    (unit tests live in `Tests/`).
 
 ### Cutting a release (maintainers)

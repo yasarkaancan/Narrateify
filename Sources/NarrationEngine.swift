@@ -76,30 +76,6 @@ enum NarrationError: LocalizedError {
     var errorDescription: String? { "There was no speakable text." }
 }
 
-/// Up-front cost estimates for cloud engines (used by the confirmation prompt
-/// and the stored per-recording estimate).
-enum CostEstimator {
-    /// ~150 spoken words per minute × ~6 characters per word.
-    static let charactersPerMinute = 900.0
-
-    static func cost(provider: TTSProviderKind, model: String, characters: Int,
-                     seconds: Double? = nil, pricePerThousand: Double) -> Double {
-        switch provider {
-        case .elevenLabs:
-            return Pricing.cost(credits: Pricing.credits(characters: characters, modelId: model),
-                                pricePerThousand: pricePerThousand)
-        case .openAI:
-            if model == "gpt-4o-mini-tts" {
-                let minutes = (seconds.map { $0 / 60 }) ?? Double(characters) / charactersPerMinute
-                return minutes * OpenAIClient.pricePerMinute
-            }
-            return Double(characters) / 1000.0 * OpenAIClient.pricePerThousand(model: model)
-        default:
-            return 0
-        }
-    }
-}
-
 /// Duration of synthesized audio bytes.
 enum AudioDuration {
     static func seconds(of data: Data) -> Double {
@@ -259,29 +235,29 @@ extension AppState {
         return plan
     }
 
-    // MARK: Cost confirmation
+    // MARK: Cloud confirmation
 
     enum CostDecision: Equatable { case proceed, cancel, switchTo(TTSProviderKind) }
 
-    /// Asks before an expensive cloud narration (or one that would break the
-    /// monthly budget), offering a free engine instead.
+    /// Asks before sending a large request to a cloud engine (or one that would
+    /// pass the monthly character limit), offering a free engine instead.
+    /// Measured in characters — the unit providers meter — not guessed dollars.
     func confirmCost(_ plan: NarrationPlan) -> CostDecision {
         guard plan.config.provider.isCloud else { return .proceed }
         let characters = plan.summarize.map { min($0.targetWords * 6, plan.source.count) } ?? plan.source.count
-        let estimate = CostEstimator.cost(provider: plan.config.provider, model: plan.config.model,
-                                          characters: characters, pricePerThousand: pricePerThousand)
-        let month = Usage.compute(history.records).month
-        let overBudget = monthlyBudget > 0 && month + estimate > monthlyBudget
-        let overThreshold = costConfirmThreshold > 0 && estimate >= costConfirmThreshold
-        guard overBudget || overThreshold else { return .proceed }
+        let month = Usage.compute(history.records).monthCharacters
+        let overLimit = monthlyCharacterLimit > 0 && month + characters > monthlyCharacterLimit
+        let overThreshold = confirmCloudCharacters > 0 && characters >= confirmCloudCharacters
+        guard overLimit || overThreshold else { return .proceed }
 
         let alert = NSAlert()
-        alert.alertStyle = overBudget ? .warning : .informational
-        alert.messageText = "Narrate with \(plan.config.provider.engineName)?"
-        var info = "About \(characters.formatted()) characters · estimated \(Usage.money(estimate))."
-        if overBudget {
-            info += "\n\nThis would take you over your monthly budget "
-                + "(\(Usage.money(month)) of \(Usage.money(monthlyBudget)) used)."
+        alert.alertStyle = overLimit ? .warning : .informational
+        alert.messageText = "Send about \(characters.formatted()) characters to \(plan.config.provider.engineName)?"
+        var info = Usage.creditsNote(provider: plan.config.provider, model: plan.config.model,
+                                     characters: characters).map { "That's \($0) on your plan." } ?? ""
+        if overLimit {
+            info += (info.isEmpty ? "" : "\n\n") + "This would take you past your monthly limit "
+                + "(\(month.formatted()) of \(monthlyCharacterLimit.formatted()) characters used)."
         }
         alert.informativeText = info
         alert.addButton(withTitle: "Narrate")
@@ -414,10 +390,6 @@ extension AppState {
 
         let timeline = builder.build()
         let combined = AudioJoiner.join(parts, fileExtension: ext)
-        let duration = AudioDuration.seconds(of: combined)
-        let cost = CostEstimator.cost(provider: primary.provider, model: primary.model,
-                                      characters: text.count, seconds: duration,
-                                      pricePerThousand: pricePerThousand)
         let credits = primary.provider == .elevenLabs
             ? Pricing.credits(characters: text.count, modelId: primary.model) : 0
 
@@ -434,7 +406,7 @@ extension AppState {
         if Set(cast.values).count > 1 { voiceName += " + \(Set(cast.values).count - 1) more" }
         let record = try history.save(audio: audioData, text: text, engine: primary.provider.engineName,
                                       voiceId: primary.voice, voiceName: voiceName, modelId: primary.model,
-                                      credits: credits, estimatedCost: cost, fileExtension: storedExtension,
+                                      credits: credits, fileExtension: storedExtension,
                                       title: plan.title, cacheKey: plan.cacheKey, timeline: timeline)
         history.prune(maxItems: historyLimit)
         return (record, streaming)

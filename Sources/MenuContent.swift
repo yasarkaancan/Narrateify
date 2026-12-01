@@ -20,76 +20,97 @@ struct MenuContent: View {
                 PlayerControls().environmentObject(state)
             }
 
-            if let record = state.history.continueListening, record.id != state.nowPlayingRecordID {
-                Divider().padding(.vertical, 2)
-                ContinueListeningRow(record: record).environmentObject(state)
-            }
-
             Divider().padding(.vertical, 2)
 
-            Button { state.narrateSelection() } label: {
-                Label("Narrate Selected Text", systemImage: "text.cursor")
+            // The user's layout (Settings → Menu), minus items that have
+            // nothing to show right now.
+            ForEach(MenuLayout.entries(visibleItems)) { entry in
+                row(for: entry.kind)
             }
-            .keyboardShortcut("r", modifiers: [.control, .option])
+        }
+        .buttonStyle(MenuRowButtonStyle())
+        .padding(12)
+        .frame(width: 270)
+    }
 
-            Button { state.narrateScreenshot() } label: {
-                Label("Narrate Screenshot", systemImage: "camera.viewfinder")
+    private var visibleItems: [MenuItemKind] {
+        MenuLayout.collapseSeparators(state.menuLayout.filter(isVisible))
+    }
+
+    private func isVisible(_ kind: MenuItemKind) -> Bool {
+        switch kind {
+        case .continueListening:
+            guard let record = state.history.continueListening else { return false }
+            return record.id != state.nowPlayingRecordID
+        case .queue:      return !state.queue.isEmpty
+        case .inbox:      return !state.inbox.items.isEmpty
+        case .quickGuide: return state.guideEnabled
+        default:          return true
+        }
+    }
+
+    @ViewBuilder
+    private func row(for kind: MenuItemKind) -> some View {
+        switch kind {
+        case .separator:
+            Divider().padding(.vertical, 2)
+        case .continueListening:
+            if let record = state.history.continueListening {
+                ContinueListeningRow(record: record).environmentObject(state)
             }
-            .keyboardShortcut("s", modifiers: [.control, .option])
-
-            Button { state.narrateClipboard() } label: {
-                Label("Narrate Clipboard Text", systemImage: "doc.on.clipboard")
-            }
-            .keyboardShortcut("v", modifiers: [.control, .option])
-
-            Button { state.showQuickNarrate() } label: {
-                Label("Quick Narrate…", systemImage: "text.bubble")
-            }
-            .keyboardShortcut("n", modifiers: [.control, .option])
-
-            Button {
+        case .narrateSelection:
+            item(kind) { state.narrateSelection() }
+                .keyboardShortcut("r", modifiers: [.control, .option])
+        case .narrateScreenshot:
+            item(kind) { state.narrateScreenshot() }
+                .keyboardShortcut("s", modifiers: [.control, .option])
+        case .narrateClipboard:
+            item(kind) { state.narrateClipboard() }
+                .keyboardShortcut("v", modifiers: [.control, .option])
+        case .quickNarrate:
+            item(kind) { state.showQuickNarrate() }
+                .keyboardShortcut("n", modifiers: [.control, .option])
+        case .readFromCursor:
+            item(kind) {
                 // Let the menu close and focus return to the previous app.
                 NSApp.keyWindow?.close()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     state.readFromHere(usePointer: false)
                 }
-            } label: {
-                Label("Read From Cursor", systemImage: "text.insert")
             }
             .help("Reads from the text cursor to the end. Use ⌃⌥F to read from the text under the mouse pointer.")
-
-            Button { state.summarizeClipboard() } label: {
-                Label("Summarize Clipboard", systemImage: "text.badge.star")
-            }
-            .help("Speaks a short summary of the copied text or link (uses your OpenAI key)")
-
-            Button { state.readClipboardHighlighted() } label: {
-                Label("Read Clipboard (Highlighted)", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-
-            Button { state.narrateFile() } label: {
-                Label("Narrate File…", systemImage: "doc.text")
-            }
-
-            if !state.queue.isEmpty {
-                QueueSection().environmentObject(state)
-            }
-
-            if !state.inbox.items.isEmpty {
-                InboxSection().environmentObject(state)
-            }
-
+        case .summarizeClipboard:
+            item(kind) { state.summarizeClipboard() }
+                .help("Speaks a short summary of the copied text or link (uses your OpenAI key)")
+        case .readClipboardHighlighted:
+            item(kind) { state.readClipboardHighlighted() }
+        case .narrateFile:
+            item(kind) { state.narrateFile() }
+        case .queue:
+            QueueSection().environmentObject(state)
+        case .inbox:
+            InboxSection().environmentObject(state)
+        case .sleepTimer:
             SleepTimerMenu().environmentObject(state)
-
-            Button { state.stop() } label: {
-                Label("Stop", systemImage: "stop.fill")
+        case .stop:
+            item(kind) { state.stop() }
+                .keyboardShortcut("x", modifiers: [.control, .option])
+                // Also allow cancelling an in-progress synthesis (no audio yet).
+                .disabled(!state.audio.hasAudio && !state.isSynthesizing && state.queue.isEmpty)
+        case .quickGuide:
+            Button { GuideWindow.shared.show() } label: {
+                HStack {
+                    Label(kind.title, systemImage: kind.symbol)
+                    if GuideProgress.hasNew {
+                        Spacer()
+                        Text("New")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.2)))
+                    }
+                }
             }
-            .keyboardShortcut("x", modifiers: [.control, .option])
-            // Also allow cancelling an in-progress synthesis (no audio yet).
-            .disabled(!state.audio.hasAudio && !state.isSynthesizing && state.queue.isEmpty)
-
-            Divider().padding(.vertical, 2)
-
+        case .settings:
             // Accessory (LSUIElement) apps don't activate on their own, so the
             // Settings window would otherwise open hidden behind other apps —
             // activate alongside SettingsLink so it comes to the front. When the
@@ -103,18 +124,49 @@ struct MenuContent: View {
                 NSApp.activate(ignoringOtherApps: true)
             })
             .animation(.snappy, value: state.settingsWindowOpen)
-
+        case .quit:
             Button(role: .destructive) {
                 NSApplication.shared.terminate(nil)
             } label: {
-                Label("Quit", systemImage: "power")
+                Label(kind.title, systemImage: kind.symbol)
             }
             .buttonStyle(MenuRowButtonStyle(destructive: true))
             .keyboardShortcut("q")
+        case .readArticleFromClipboard:
+            item(kind) {
+                let text = NSPasteboard.general.string(forType: .string) ?? ""
+                if let url = AppState.bareURL(in: text) {
+                    state.narrateURL(url)
+                } else {
+                    state.status = "Copy a web link first"
+                }
+            }
+        case .addClipboardToInbox:
+            item(kind) { GuideWindow.perform(.addClipboardToInbox) }
+        case .playPause:
+            Button { state.audio.togglePlayPause() } label: {
+                Label(state.audio.isPlaying ? "Pause" : "Play",
+                      systemImage: state.audio.isPlaying ? "pause.fill" : "play.fill")
+            }
+            .disabled(!state.audio.hasAudio)
+        case .openTranscript:
+            item(kind) { TranscriptWindow.shared.show() }
+                .disabled(state.currentTimeline == nil)
+        case .openHistory:
+            item(kind) { state.openSettings(tab: "history") }
+        case .clipboardWatch:
+            Button { state.clipboardWatch.toggle() } label: {
+                HStack {
+                    Label(kind.title, systemImage: kind.symbol)
+                    Spacer()
+                    if state.clipboardWatch { Image(systemName: "checkmark") }
+                }
+            }
         }
-        .buttonStyle(MenuRowButtonStyle())
-        .padding(12)
-        .frame(width: 270)
+    }
+
+    private func item(_ kind: MenuItemKind, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(kind.title, systemImage: kind.symbol) }
     }
 }
 

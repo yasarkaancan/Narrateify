@@ -49,11 +49,6 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(Pricing.credits(characters: 200, modelId: "eleven_turbo_v2"), 100)
     }
 
-    func testPricingCost() {
-        XCTAssertEqual(Pricing.cost(credits: 1000, pricePerThousand: 0.30), 0.30, accuracy: 1e-9)
-        XCTAssertEqual(Pricing.cost(credits: 500, pricePerThousand: 0.30), 0.15, accuracy: 1e-9)
-    }
-
     // MARK: UpdateChecker version comparison
 
     func testIsNewerBasic() {

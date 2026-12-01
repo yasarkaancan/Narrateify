@@ -62,8 +62,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.narrateify.Narrateify
         PRODUCT_NAME: Narrateify
-        MARKETING_VERSION: "1.2.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.2.1"
+        CURRENT_PROJECT_VERSION: "7"
         INFOPLIST_FILE: Info.plist
         # Keep Hardened Runtime; App Sandbox is intentionally omitted (no
         # entitlements file -> unsandboxed, required for cross-app keystrokes
