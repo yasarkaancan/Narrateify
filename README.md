@@ -122,6 +122,20 @@ open it, and drag **Narrateify** into your **Applications** folder.
 The app and DMG are **Developer ID-signed and notarized by Apple**, so they
 launch with **no Gatekeeper warning** — just open and go.
 
+### Homebrew
+
+```sh
+brew trust yasarkaancan/tap
+brew install --cask yasarkaancan/tap/narrateify
+```
+
+Homebrew 7 asks you to trust a third-party tap before it installs anything from
+it. That's what the first line does.
+
+Update with `brew upgrade --cask narrateify`. Uninstall with
+`brew uninstall --cask narrateify`. Add `--zap` to also delete settings,
+history, and downloaded local voice models in `~/.narrateify`.
+
 ---
 
 ## Install (build from source)
@@ -322,6 +336,17 @@ gh release create vX.Y.Z dist/Narrateify-*.dmg --title "Narrateify vX.Y.Z" --not
 Bump `MARKETING_VERSION` in `project.yml` before tagging. The in-app updater
 compares the running version against the latest release tag, so the tag
 (e.g. `v1.2.0`) must be ≥ the shipped version for users to be notified.
+
+Once the release is live, update the Homebrew cask in
+[yasarkaancan/homebrew-tap](https://github.com/yasarkaancan/homebrew-tap) so
+`brew upgrade` picks it up:
+
+```bash
+./scripts/bump-cask.sh X.Y.Z   # downloads the DMG, updates version + sha256, pushes the tap
+```
+
+The script expects the tap checked out at `../homebrew-tap`; set
+`NARRATEIFY_TAP_DIR` to use another path.
 
 ---
 
